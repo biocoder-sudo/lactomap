@@ -1,0 +1,27 @@
+{
+  "artifact_id": "hypoxia_genes",
+  "path": "data/external/hypoxia_genes.tsv",
+  "format": "tsv",
+  "producer_rule": "compile_hypoxia_genes",
+  "description": null,
+  "upstream": [],
+  "pipeline_version": "0.2.0",
+  "project": "lactomap",
+  "dataset": "TCGA",
+  "cohort": "CESC",
+  "genome": "GRCh38",
+  "artifact_version": "v1",
+  "seed": 42,
+  "timestamp_utc": "2026-08-13T08:01:14Z",
+  "git_commit": null,
+  "config_sha256": "4d8d1de077d326e4bcb9cb9845e42aa0a527b99ce02b844b140b682af0660db7",
+  "checksum_sha256": "7f47199226fadef98367d53d14f12bfce5458c16193d985f74365da3ae28b04c",
+  "software": {
+    "R": "4.4.3",
+    "SummarizedExperiment": "1.36.0",
+    "org.Hs.eg.db": "3.20.0",
+    "yaml": "2.3.12",
+    "jsonlite": "2.0.0",
+    "digest": "0.6.39"
+  }
+}

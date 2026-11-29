@@ -1,0 +1,166 @@
+# =============================================================================
+# project.yaml — study identity and the ACTIVE analysis target.
+#
+# This is the primary knob for making the pipeline cancer-agnostic.
+# To run the whole framework on a different cohort you normally change ONLY
+# `active.cohort` (and, if the annotation build differs, `active.genome`).
+# No script or Snakemake rule should ever need editing to switch cancers.
+#
+# Read by the registry resolvers (R / Python / Snakemake) to supply default
+# values for the {project} {cohort} {genome} {version} placeholders used in
+# config/paths.yaml. See docs/artifact_registry.md.
+# =============================================================================
+
+project:
+  name: lactomap                 # top-level output namespace: results/<name>/<cohort>/...
+  version: 0.2.0                 # pipeline version, stamped into run metadata (Step 8)
+  description: >
+    Hypoxia/lactylation-driven prognostic biomarker discovery framework for
+    cancer transcriptomics (TCGA primary + external validation cohorts).
+
+# -----------------------------------------------------------------------------
+# Active analysis target — the lines you change per cohort.
+# The output tree is <project>/<dataset>/<cohort>, so the same framework serves
+# any data source (TCGA, CPTAC, GEO, CGCI, ICGC, ArrayExpress, user cohorts).
+# -----------------------------------------------------------------------------
+active:
+  dataset: TCGA                  # data source -> {dataset}  (TCGA|CPTAC|GEO|CGCI|ICGC|ArrayExpress|<user>)
+  cohort:  CESC                  # dataset-relative cohort id -> {cohort}  (CESC|BRCA|LUAD|LIHC|GBM|...)
+  species: homo_sapiens
+  genome:  GRCh38                # annotation build -> {genome} placeholder
+  version: v1                    # artifact version tag  -> {version} placeholder (bump to keep old outputs)
+
+# -----------------------------------------------------------------------------
+# Pre-downloaded / external source-data locations for the active cohort.
+# Acquisition rules read from here; this keeps the (dataset-specific) raw input
+# paths out of the rules. Point these at wherever the cohort's raw data lives.
+# -----------------------------------------------------------------------------
+source_data:
+  # NOTE: raw GDC download here is flat (data/raw/<file_uuid>/*.tsv), not the
+  # nested Transcriptome_Profiling/Gene_Expression_Quantification/ layout the
+  # reference LactoMap_rerun repo used — pointed directly at what's on disk.
+  expression_dir: data/raw
+  clinical_csv:   data/raw/clinical_raw.csv
+  # Manually-fetched raw omics layers for multi_omics_validation (Stage E),
+  # each in its own subdirectory (mirna's raw dir is expression_dir itself --
+  # see stage_e_validation.smk's _omics_raw_input comment for why).
+  cnv_dir:        data/raw/CNV_data
+  # Raw data landed 2026-08-13: 303 *.methylation_array.sesame.level3betas.txt
+  # files (HM450, SeSAMe level-3 betas), one per Primary Tumor sample, each
+  # under its own <file_uuid>/ subdirectory -- same gdc-client layout as
+  # cnv_dir/mirna. Consumed by a DEDICATED rule (methylation_analysis), not
+  # the generic {omics} multi_omics_validation wildcard -- see
+  # stage_e_validation.smk's _OMICS_RAW comment for why.
+  methylation_dir: data/raw/DNA_Methylation_data
+
+  # CGCI-HTMCP-CC external validation cohort (Ugandan HIV+ cervical cancer,
+  # RNA-seq STAR gene counts + OS clinical) -- GDC CGCI program, RNA-seq raw
+  # data manually fetched 2026-08-13 via gdc-client + a GDC manifest (195
+  # files / 122 cases / 38 cases with >1 aliquot, one <file_uuid>/ subdir per
+  # file -- same gdc-client layout as cnv_dir/methylation_dir). Read directly
+  # by cgci_external_validation via ancient(), no download rule (per this
+  # replica's data acquisition policy). Clinical/OS data is a SEPARATE manual
+  # step: fetch via the GDC API (curl) and clean with the standalone
+  # scripts/00_clean_cgci_clinical_export.R utility (same
+  # manual-fetch-then-clean pattern as 00_clean_gdc_clinical_export.R for the
+  # primary TCGA cohort) -- its output is registered as the cgci_clinical_os
+  # artifact (config/paths.yaml, producer: external), not referenced here.
+  cgci_htmcp_dir: data/external/CGCI-HTMCP
+
+  # GSE44001 GEO external validation cohort (Mao et al. 2013, PMID 24145113 --
+  # 300 Stage-IB cervical cancer patients, Samsung Medical Center Seoul,
+  # Illumina HumanHT-12 WG-DASL V4.0 R2 beadchip, platform GPL14951).
+  # IMPORTANT: this cohort's endpoint is DISEASE-FREE SURVIVAL (DFS, months --
+  # GEO characteristic fields "disease_free_survival_(dfs)_(months)" /
+  # "status_of_dfs"), verified directly against GEO's own sample records --
+  # NOT overall survival. multivariate_coefficients_full was trained on OS;
+  # this is a genuine endpoint mismatch, reported as such, not silently
+  # treated as an OS validation (a labeling looseness some published papers
+  # using this same cohort do NOT appear to have caught).
+  # Two manually-fetched raw files, both plain GEO downloads (no login/API
+  # key needed), placed by hand per this replica's data acquisition policy:
+  #   geo_gse44001_matrix: the series matrix (expression + sample
+  #     characteristics for all 300 samples) -- standard NCBI FTP path.
+  #   geo_gpl14951_annotation: the platform's OWN probe-ID -> gene-symbol
+  #     annotation table (GPL14951 is a DASL targeted panel, not a
+  #     whole-genome array, so probe coverage of our 13-gene signature had to
+  #     be verified, not assumed -- confirmed 13/13 covered, with CAVIN3 only
+  #     found under its pre-rename HGNC symbol PRKCDBP, since this platform's
+  #     annotation predates the CAVIN3 rename).
+  geo_gse44001_matrix: data/external/GSE44001/GSE44001_series_matrix.txt.gz
+  geo_gpl14951_annotation: data/external/GSE44001/GPL14951_annotation.txt
+
+  # Manually-fetched hypoxia gene-set sources (see CLAUDE.md "Gene-set format
+  # nuance") — compiled into the registry's hypoxia_genes.tsv by
+  # scripts/01_data_acquisition/06_compile_hypoxia_genes.R.
+  hypoxia_buffa_gmt:    data/BUFFA_HYPOXIA_METAGENE.v2026.1.Hs.gmt
+  hypoxia_hallmark_gmt: data/HALLMARK_HYPOXIA.v2026.1.Hs.gmt
+  hypoxia_winter_ods:   "data/winter et al hypoxia genes (99).ods"
+
+  # GSE171894 scRNA-seq validation cohort (Single Cell Dissection of
+  # Transcriptional Heterogeneity in HPV+ and HPV- Cervical Cancer): 4 BD
+  # Rhapsody samples, dense gene x cell TXT.gz count matrices (7 leading '#'
+  # comment lines embedding real per-sample clinical metadata -- HPV type,
+  # FIGO stage, histopathology -- parsed directly by
+  # scripts/07_scrna/01_qc_normalization_clustering.R instead of a separate
+  # GEOquery metadata fetch; gene symbols in column 1, cell barcodes in the
+  # header row). FETCHED and verified 2026-08-14 (4/4 files present, format
+  # confirmed directly against the real files: 19,253 genes each, 14,453
+  # cells total, HPV16+/HPV+/HPV-/HPV- as expected from the GEO record).
+  # modules.scrna flipped true below now that the data is confirmed on disk
+  # (mirrors how mirna/methylation were only flipped true once their raw data
+  # landed, not when their rules were written).
+  scrna_gse171894_dir: data/external/GSE171894
+
+  # TCGA-CESC somatic mutation MAF data (open-access "Masked Somatic
+  # Mutation", Aliquot Ensemble Somatic Variant Merging and Masking
+  # workflow -- verified via the live GDC API 2026-08-14: 289 files, single
+  # workflow, no multi-caller duplication to reconcile). 287 cases manually
+  # fetched via gdc-client + a GDC manifest, same layout as cnv_dir/
+  # methylation_dir (one <file_uuid>/ subdir per case, each holding one
+  # *.wxs.aliquot_ensemble_masked.maf.gz). modules.mutation flips true below
+  # now that the data is confirmed on disk.
+  maf_dir: data/external/SNV_data
+
+# -----------------------------------------------------------------------------
+# Optional analysis modules — toggled here, honored by the DAG in Step 8.
+# Disabling a module simply prunes its targets from the workflow; no rule edits.
+# -----------------------------------------------------------------------------
+modules:
+  # Flipped true 2026-08-14: GSE171894 raw data confirmed manually fetched
+  # and placed (source_data.scrna_gse171894_dir above). Tier 1 only
+  # (QC/norm/clustering -> annotation -> per-cell scoring) is wired so far --
+  # see workflow/rules/stage_scrna.smk and config/paths.yaml's `scrna` group.
+  scrna:               true
+  cnv:                 true
+  # Flipped true 2026-08-14: raw MAF data confirmed manually fetched
+  # (source_data.maf_dir above, 287 cases) and a dedicated mutation_analysis
+  # rule reads it directly -- same source_data-dir pattern cnv/mirna/
+  # methylation already use. Was false 2026-08-12 through 2026-08-14 (raw
+  # data not yet fetched; the old download_tcga_mutation rule pointing at a
+  # never-written 02_download_mutation.R was removed entirely rather than
+  # left as dead weight -- that removal stands, this flip doesn't restore it).
+  mutation:            true
+  # methylation flipped true 2026-08-13: raw HM450 beta-value data landed
+  # (source_data.methylation_dir above) and a dedicated methylation_analysis
+  # rule now reads it directly -- NOT routed through the generic {omics}
+  # multi_omics_validation wildcard (unlike mirna/cnv), because the
+  # reference's methylation methodology (promoter-CpG DMP analysis via limma,
+  # signature-gene promoter methylation, methylation-expression correlation)
+  # is a genuinely different shape of analysis than the single burden/DE-test
+  # contract that wildcard enforces -- see stage_e_validation.smk.
+  methylation:         true
+  mirna:               true   # raw data fetched 2026-08-11 (314 mirbase21.mirnas.quantification.txt under data/raw/)
+  drug_sensitivity:    false
+  external_validation: true
+  immune:              true
+
+# -----------------------------------------------------------------------------
+# Registry placeholder defaults that are NOT already covered by `active`.
+# `project` (= project.name), `cohort`, `genome`, `version` are injected from
+# the blocks above automatically; the values here fill the remaining
+# placeholders and can always be overridden at call time in a rule/script.
+# -----------------------------------------------------------------------------
+registry:
+  omics:    rnaseq               # default assay namespace -> {omics}
+  analysis: main                 # default analysis slice  -> {analysis}

@@ -1,0 +1,35 @@
+# Curated gene-set registry for hypoxia, lactylation, and pathway analyses.
+# Files are produced by scripts/01_data_acquisition/06_fetch_gene_sets.R
+
+hypoxia:
+  combined_table: data/external/hypoxia_genes.tsv
+  # Built by scripts/01_data_acquisition/06_compile_hypoxia_genes.R from three
+  # manually-fetched raw files (config/project.yaml source_data): MSigDB GMTs
+  # for HALLMARK_HYPOXIA (200 genes) and BUFFA_HYPOXIA_METAGENE (50 genes),
+  # plus a Winter et al. 2007 ODS spreadsheet (101 genes). Winter's 2007-era
+  # symbols are resolved to current HGNC symbols via org.Hs.eg.db during
+  # compilation so they actually match the VST matrix downstream.
+  sources_included:
+    - HALLMARK_HYPOXIA   # Liberzon et al. 2015, Cell Syst, PMID 26771021
+    - Buffa2010          # Buffa et al. 2010, Br J Cancer, PMID 20087356
+    - Winter2007         # Winter et al. 2007, Cancer Res, PMID 17409455
+
+lactylation:
+  combined_table: data/external/lactylation_genes.tsv
+  # Rebuilt 2026-08-04 (see scripts/01_data_acquisition/06_compile_lactylation_genes.R):
+  # every gene individually PubMed-verified. Deliberately departs from
+  # LactoMap_rerun's list — drops the unverified Reader category and the
+  # "Metabolic" category (its PMID is about lactate transport, not
+  # lactylation), and adds 2024-2025 discoveries the reference predates.
+  categories:
+    - Writer       # EP300 (PMID 31645732); ACSS2/KAT2A (PMID 39561764); KAT8 (PMID 38359291); KAT7 (PMID 38670996); AARS1 (PMID 38653238)
+    - Eraser       # HDAC1-3, SIRT1-3 (PMID 35044827); SIRT3 H4K16la-specific (PMID 37720100); SIRT3/CCNE2 (PMID 36896611); SIRT1+SIRT3/ENO1,PKM2 (PMID 39351192)
+    - Reader       # BRD9 (PMID 41792243); TRIM33 (PMID 39556662) — reference's original 7-gene Reader list dropped, no valid citations found for any of them
+    - Substrate    # VEGFA, TP53 (PMID 31645732 / 38653238); HMGB1 (PMID 34363018); PKM2, ENO1 (PMID 36439872 / 39351192); CCNE2 (PMID 36896611); EEF1A2 (PMID 38359291)
+
+immune:
+  cibersort_lm22:       data/external/LM22.txt
+  estimate_signatures:  data/external/estimate_signatures.gmt
+
+pathways:
+  msigdb_h: data/external/msigdb_hallmark.gmt

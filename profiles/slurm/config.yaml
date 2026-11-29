@@ -1,0 +1,29 @@
+# SLURM cluster profile placeholder.
+# Requires: pip install snakemake-executor-plugin-slurm
+# Usage:    snakemake --profile profiles/slurm
+
+executor: slurm
+jobs: 50
+use-conda: true
+conda-frontend: mamba
+rerun-incomplete: true
+keep-going: true
+latency-wait: 60
+restart-times: 2
+default-resources:
+  - slurm_partition=normal
+  - slurm_account=CHANGE_ME
+  - mem_mb=8000
+  - runtime=120
+  - cpus_per_task=1
+set-resources:
+  download_tcga_methylation:
+    mem_mb: 24000
+    runtime: 240
+  wgcna:
+    cpus_per_task: 8
+    mem_mb: 32000
+    runtime: 240
+  normalize_counts:
+    cpus_per_task: 4
+    mem_mb: 16000

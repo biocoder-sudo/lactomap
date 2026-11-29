@@ -1,0 +1,65 @@
+# ======================================================================
+# Data-protection guardrails. This repo publishes CODE + aggregate results
+# only. Never commit individual-level data or regenerable heavy artifacts.
+# ======================================================================
+
+# --- Patient-level / raw inputs (obtain from GDC / dbGaP / GEO) ---
+data/raw/
+data/clinical*/
+data/processed/**
+!data/processed/
+!data/processed/CESC/
+!data/processed/CESC/sample_audit.tsv
+!data/processed/CESC/sample_audit.metadata.json
+!data/processed/CESC/gene_audit.tsv
+!data/processed/CESC/gene_audit.metadata.json
+
+# --- Expression matrices (carry patient barcodes) ---
+**/vst_matrix*
+**/*expr*matrix*
+
+# --- Per-sample / per-patient derived score tables ---
+**/hypoxia_scores.*
+**/warburg_scores.*
+**/lactylation_scores.*
+**/apm_scores.*
+**/estimate_scores.*
+**/immune_ssgsea_scores.*
+**/immune_cell_fractions.*
+**/tme_phenotype.*
+**/tls_scores.*
+**/methylation_global.*
+**/methylation_sig_genes.*
+**/mutation_spectrum.*
+**/mutation_tmb.*
+**/patient_strata_full.*
+**/risk_scores_full.*
+**/scrna/qc_summary.*
+**/scrna/scores_percell.*
+
+# --- Fitted model objects (may embed training data) & heavy/binary ---
+*.rds
+*.RData
+*.Rhistory
+*.pdf
+*.png
+*.xlsx
+*.ods
+*.odt
+
+# --- Third-party gene sets with their own license (fetch separately) ---
+*.gmt
+
+# --- Tooling / downloads / caches ---
+gdc-client*
+*.exe
+*.zip
+__pycache__/
+*.pyc
+.Rproj.user/
+
+# --- Local editor / assistant settings ---
+.claude/
+.vscode/
+.idea/
+*.log

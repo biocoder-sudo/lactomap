@@ -1,0 +1,19 @@
+name: r-survival
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - r-survival
+  - r-survminer
+  - r-glmnet
+  - r-randomforestsrc  # random survival forest arm in optimism_cv (08_optimism_cv.R)
+  - r-timeroc
+  - r-rms
+  - r-maxstat
+  - r-yaml
+  - r-dplyr
+  - r-tidyr
+  - r-readr
+  - r-ggplot2
+  - r-tibble
+  - r-jsonlite         # provenance sidecar (scripts/utils/provenance.R)
+  - r-digest           # provenance sidecar checksum

@@ -1,0 +1,39 @@
+name: r-enrichment
+# `estimate` (Yoshihara et al.) isn't on conda/bioconda (confirmed via conda
+# search 2026-08-12), so it can't be a dependency below -- it's installed via
+# R-Forge AUTOMATICALLY by r-enrichment.post-deploy.sh, which Snakemake runs
+# inside this env right after every (re)build (naming convention: same
+# basename as this file, .post-deploy.sh suffix -- see that script's header
+# for the full backstory: manual reinstall was forgotten twice after env
+# rebuilds wiped it, 2026-08-12/13, hence automating it 2026-08-13).
+# Still genuinely soft-optional: 05_immune_infiltration.R checks
+# requireNamespace() at runtime and falls back to a placeholder if the
+# post-deploy install ever fails (e.g. R-Forge briefly unreachable) -- no
+# manual step required either way now, this comment is just provenance.
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - r-e1071               # CIBERSORT.R's nu-SVR deconvolution engine (05_immune_infiltration.R's CIBERSORT branch) -- open source, unlike CIBERSORT.R/LM22 themselves
+  - bioconductor-preprocesscore  # CIBERSORT.R's quantile normalization support
+  - bioconductor-clusterprofiler
+  - bioconductor-enrichplot
+  - bioconductor-limma           # risk-group DEG for pathway_enrichment (06_pathway_enrichment.R)
+  - bioconductor-org.hs.eg.db
+  - bioconductor-annotationdbi   # explicit: used directly for alias/symbol resolution
+  - bioconductor-gsva
+  - bioconductor-complexheatmap
+  - r-msigdbr
+  - r-rmarkdown
+  - r-knitr
+  - r-ggplot2
+  - r-yaml
+  - r-dplyr
+  - r-tidyr
+  - r-readr
+  - r-tibble
+  - r-venndiagram
+  - r-readods           # reads the manually-fetched Winter et al. 2007 hypoxia gene list (.ods)
+  - bioconductor-stringdb
+  - r-igraph
+  - r-ggraph
+  - r-ggrepel

@@ -1,0 +1,26 @@
+# Local execution profile.
+# Usage:  snakemake --profile profiles/default
+
+cores: 8
+jobs: 8
+use-conda: true
+# Conda envs are built OUTSIDE the project on purpose: this project directory
+# lives under a path containing a space ("PROJECT FOLDER"), and several
+# Bioconductor conda packages' post-link scripts (e.g. bioconductor-data
+# packages like genomeinfodbdata) run unquoted shell commands that break on
+# spaces in the path (bash "ambiguous redirect"). Building envs under a
+# space-free home directory avoids that entirely, with no changes needed to
+# the project layout itself.
+conda-prefix: ~/.cache/lactomap-conda-envs
+rerun-incomplete: true
+keep-going: false
+printshellcmds: true
+show-failed-logs: true
+latency-wait: 30
+restart-times: 1
+default-resources:
+  - mem_mb=8000
+  - runtime=120
+resources:
+  mem_mb: 32000
+benchmark-extended: true

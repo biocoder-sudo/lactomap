@@ -1,0 +1,2009 @@
+# =============================================================================
+# paths.yaml — THE canonical artifact registry (single source of truth).  v2
+#
+# Every file the pipeline reads or writes is declared here EXACTLY ONCE, under a
+# logical id, grouped by function. Snakemake, R and Python all resolve paths
+# from this one file via a thin, workflow-engine-independent resolver.
+#
+#   Snakemake : A("vst_matrix")            (workflow/rules/common.smk)
+#   R         : artifact("vst_matrix")     (scripts/utils/artifacts.R)
+#   Python    : artifact("vst_matrix")     (workflow/scripts/registry.py)
+#
+# RULES
+#   * No script or rule may contain a literal filename or directory path.
+#   * A rule's input/output KEYS equal the artifact id, so the same logical name
+#     works under Snakemake and in debug mode (see snakemake_bootstrap.R).
+#   * Artifact ids are GLOBALLY UNIQUE across groups (the resolver flattens
+#     groups and errors on any duplicate id).
+#   * Placeholders resolve from config/project.yaml or call-time overrides:
+#       {project} {dataset} {cohort} {genome} {version} {omics} {analysis} {geo_acc}
+#     A missing placeholder is a hard error, never a silently malformed path.
+#
+# ARTIFACT METADATA (per id) — used for validation, provenance and docs:
+#   root        (req)  logical root key below
+#   name        (req)  path under the root; may contain placeholders
+#   format      (req)  rds|tsv|csv|xlsx|pdf|png|json|gmt|maf|html
+#   producer    (req)  the rule that generates it (or "external" for inputs)
+#   description (opt)  one line
+#   required    (opt, default true)  false = produced only when a module is on
+#   upstream    (opt)  list of artifact ids this one is derived from
+#   version     (opt)  pin a specific {version}; otherwise active.version applies
+#   schema      (opt)  light content contract: {columns: [...], min_rows: N,
+#                      object: <R class>, dims: [nrow, ncol]}  (optional checks)
+#
+# Output tree is <project>/<dataset>/<cohort> so cohorts/datasets coexist.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Logical roots — the directory hierarchy lives here, in one place.
+# -----------------------------------------------------------------------------
+roots:
+  raw:         data/raw/{project}/{dataset}/{cohort}
+  external:    data/external                       # cohort/dataset-agnostic (gene sets, shared refs)
+  # Fixed 2026-08-04: this previously said data/processed/{project}/{dataset}/
+  # {cohort}, but Stage B's real completed output sits flat at
+  # data/processed/{cohort}/ (data/processed/CESC/vst_matrix.rds etc.) — a
+  # pre-existing drift unrelated to today's results/ flattening, caught only
+  # because the WGCNA dry-run showed preprocess_tcga as "needing to rerun".
+  # Points at the real files now rather than moving already-generated data.
+  processed:   data/processed/{cohort}
+  # results/ roots flattened 2026-08-04 (user decision): {project}/{dataset}/
+  # {cohort} nesting dropped for readability during active manual development.
+  # Deliberate trade-off, accepted: a future rerun on a different cohort or
+  # cancer type would silently overwrite these results/ paths unless archived
+  # first — raw/processed/logs keep cohort-nesting (unaffected, untouched)
+  # specifically so already-completed Stage A/B outputs aren't orphaned.
+  results:     results
+  tables:      results/tables
+  figures:     results/figures
+  models:      results/models
+  reports:     results/reports
+  metadata:    results/metadata
+  logs:        logs/{project}/{dataset}/{cohort}
+  bench:       logs/{project}/{dataset}/{cohort}/bench
+  checkpoints: logs/{project}/{dataset}/{cohort}/checkpoints
+
+# -----------------------------------------------------------------------------
+# Artifacts, grouped by function. Ids are unique across all groups.
+# -----------------------------------------------------------------------------
+groups:
+
+  # ===== acquisition (raw inputs; producer=external where downloaded) ========
+  acquisition:
+    counts_raw:
+      root: raw
+      name: rnaseq/counts_raw.rds
+      format: rds
+      producer: legacy_download_tcga_cesc_rnaseq   # subsumed by preprocess_tcga
+      required: false
+      description: Raw gene-level count matrix (legacy; monolithic reads STAR TSVs directly).
+    clinical_raw:
+      root: raw
+      name: clinical/clinical_raw.rds
+      format: rds
+      producer: legacy_download_tcga_cesc_rnaseq
+      required: false
+    clinical_raw_csv:
+      root: raw
+      name: clinical/clinical_raw.csv
+      format: csv
+      producer: external
+    gdc_barcode_map:
+      root: raw
+      name: rnaseq/gdc_barcode_map.rds
+      format: rds
+      producer: preprocess_tcga
+      description: file-UUID → TCGA barcode map (cached by preprocess_tcga on first run).
+    mutation_maf:
+      root: raw
+      name: omics/mutation_maf.rds
+      format: rds
+      producer: download_tcga_mutation
+      required: false
+      description: >
+        UNBUILT as of 2026-08-12 -- the download_tcga_mutation rule itself was
+        removed from stage_a_acquisition.smk (it pointed at
+        02_download_mutation.R, which per the data-acquisition policy was
+        never written). project.yaml modules.mutation is false until raw
+        mutation MAF data is manually fetched and a real rule is built to
+        read it directly, the same source_data-dir pattern cnv/mirna use.
+    cnv_segments:
+      root: raw
+      name: omics/cnv_segments.rds
+      format: rds
+      producer: download_tcga_cnv
+      required: false
+      description: >
+        VESTIGIAL as of 2026-08-12 -- producer download_tcga_cnv never
+        existed (per data acquisition policy, no download script) and never
+        will. cnv's real raw input is now the manually-fetched per-file GDC
+        TSVs under project.yaml source_data.cnv_dir (data/raw/CNV_data/),
+        resolved directly by stage_e_validation.smk's _omics_raw_input --
+        same category as mutation_maf above, which stays unbuilt until its
+        raw data is fetched the same way cnv's was. (methylation_450k, the
+        equivalent stub for methylation, was retired 2026-08-13 once raw
+        data landed -- see the `methylation` artifact group below instead,
+        which reads project.yaml source_data.methylation_dir directly via a
+        dedicated rule, not this raw/omics/*.rds "download" producer shape.)
+    # geo_expr/geo_pdata (producer: download_geo_cohort) RETIRED 2026-08-13:
+    # that producer rule never existed and never should (05_download_geo.R is
+    # a live-network-fetch script, forbidden by the data acquisition policy).
+    # Replaced by the same manual-fetch + source_data-dir-reading treatment as
+    # cnv/mirna/methylation/cgci_htmcp -- preprocess_geo now reads the raw
+    # series matrix + platform annotation directly via
+    # project.yaml source_data.geo_gse44001_matrix /
+    # geo_gpl14951_annotation (ancient(), ungated by any registry artifact),
+    # producing geo_counts/geo_survival below as its real first tracked output.
+
+  # ===== gene sets (external, shared across all cohorts) =====================
+  genesets:
+    hypoxia_genes:
+      root: external
+      name: hypoxia_genes.tsv
+      format: tsv
+      producer: fetch_gene_sets
+    lactylation_genes:
+      root: external
+      name: lactylation_genes.tsv
+      format: tsv
+      producer: fetch_gene_sets
+    msigdb_hallmark:
+      root: external
+      name: msigdb_hallmark.gmt
+      format: gmt
+      producer: fetch_gene_sets
+      required: false
+      description: >
+        NOT YET manually fetched as of 2026-08-11 (data/external/ has no
+        msigdb_hallmark.gmt). pathway_enrichment resolves this via boot$art()
+        (not a declared Snakemake input) and soft-skips the Hallmark GSEA arm
+        with a logged warning if absent -- CUSTOM_HYPOXIA/CUSTOM_LACTYLATION
+        GSEA + GO/KEGG ORA still run without it. Because it's untracked by
+        Snakemake, dropping the file in later needs a manual rerun (`snakemake
+        -R pathway_enrichment`), not just a normal DAG re-trigger.
+
+  # ===== preprocessing (canonical: monolithic preprocess_tcga) ===============
+  preprocessing:
+    counts_analysis_ready:
+      root: processed
+      name: se_analysis_ready.rds
+      format: rds
+      producer: preprocess_tcga
+      description: >
+        Analysis-ready SummarizedExperiment: raw counts + FULL clinical colData
+        (incl. figo_stage). The canonical Stage B SE consumed by DEG/WGCNA.
+    sample_audit:
+      root: processed
+      name: sample_audit.tsv
+      format: tsv
+      producer: preprocess_tcga
+      description: Step-by-step sample counts (Critical Rule 2).
+    gene_audit:
+      root: processed
+      name: gene_audit.tsv
+      format: tsv
+      producer: preprocess_tcga
+      description: Step-by-step gene counts.
+
+  # ===== expression ==========================================================
+  expression:
+    vst_matrix:
+      root: processed
+      name: vst_matrix.rds
+      format: rds
+      producer: preprocess_tcga
+      upstream: [counts_analysis_ready]
+      description: VST-transformed expression (genes x samples); primary modeling matrix.
+    vst_matrix_tsv:
+      root: processed
+      name: vst_matrix.tsv
+      format: tsv
+      producer: preprocess_tcga
+      description: VST matrix as plain text (for external tools).
+    vst_metadata:
+      root: processed
+      name: vst_metadata.rds
+      format: rds
+      producer: preprocess_tcga
+    vst_batch_corrected:
+      root: processed
+      name: vst_matrix_bc.rds
+      format: rds
+      producer: batch_correct
+      upstream: [vst_matrix]
+    geo_counts:
+      root: external
+      name: geo/{geo_acc}_counts.rds
+      format: rds
+      producer: preprocess_geo
+      required: false
+      description: >
+        13-gene-signature expression only (genes x samples), collapsed from
+        probe-level to gene-symbol level (mean across multi-probe genes) --
+        not a genome-wide matrix, since nothing downstream needs more than
+        the fixed 13-gene model's inputs (same minimal-scope choice as
+        cgci_val_metrics' STAR-file ingestion).
+
+  # ===== survival ============================================================
+  survival:
+    survival_table:
+      root: processed
+      name: survival_table.rds
+      format: rds
+      producer: preprocess_tcga
+      upstream: [counts_analysis_ready]
+      schema:
+        columns: [sample_id, OS.time, OS.event]
+        min_rows: 1
+    geo_survival:
+      root: external
+      name: geo/{geo_acc}_survival.rds
+      format: rds
+      producer: preprocess_geo
+      required: false
+
+  # ===== discovery (curated filter, WGCNA, hubs) ==============================
+  # NOTE: the reference's pre-WGCNA DEG step (deg_analysis: early-vs-late FIGO
+  # stage as a hypoxia proxy) is deliberately DROPPED here — decided 2026-08-04.
+  # WGCNA never depended on it, and the reference's own actual modeling input
+  # (biology_pool) never depended on it either (candidate_genes, the strict
+  # DEG-inclusive intersection, was an unused side "transparency" table in the
+  # reference — its own code even warns it may come back empty and falls back
+  # to biology_pool). A High-vs-Low-risk DEG (limma, post patient-stratification)
+  # is planned for Stage E instead — see CLAUDE.md. deg_results_full/sig,
+  # deg_volcano, deg_ma_plot, and candidate_genes are removed accordingly.
+  discovery:
+    biology_pool:
+      root: tables
+      name: biology_pool.tsv
+      format: tsv
+      producer: curated_gene_filter
+      upstream: [hypoxia_genes, lactylation_genes, wgcna_modules]
+      description: (Hypoxia u Lactylation) n WGCNA non-grey — the modeling gene pool.
+      schema:
+        columns: [gene]
+        min_rows: 1
+    curated_overlap_venn:
+      root: figures
+      name: discovery/curated_overlap_venn.pdf
+      format: pdf
+      producer: curated_gene_filter
+      description: Hypoxia / Lactylation / WGCNA-non-grey 3-way overlap (no DEG layer).
+    candidate_summary_barplot:
+      root: figures
+      name: discovery/candidate_summary_barplot.pdf
+      format: pdf
+      producer: curated_gene_filter
+      required: false
+    wgcna_network:
+      root: models
+      name: wgcna_network.rds
+      format: rds
+      producer: wgcna
+      upstream: [vst_batch_corrected]
+    wgcna_modules:
+      root: tables
+      name: wgcna_modules.tsv
+      format: tsv
+      producer: wgcna
+    wgcna_module_trait:
+      root: models
+      name: wgcna_module_trait.rds
+      format: rds
+      producer: wgcna
+      upstream: [wgcna_network, vst_metadata]
+      description: Module-eigengene × clinical-trait correlation/p-value list (computed within wgcna).
+    wgcna_soft_threshold:
+      root: figures
+      name: discovery/wgcna_soft_threshold.pdf
+      format: pdf
+      producer: wgcna
+    wgcna_dendrogram:
+      root: figures
+      name: discovery/wgcna_dendrogram.pdf
+      format: pdf
+      producer: wgcna
+    wgcna_module_trait_heatmap:
+      root: figures
+      name: discovery/wgcna_module_trait.pdf
+      format: pdf
+      producer: wgcna
+    # UNIMPLEMENTED — hub-gene prioritization (05_hub_genes.R) was a stub, never
+    # run, and not part of the published results. Retired to scripts/legacy/;
+    # not in the active DAG. A genuine future feature (MM × GS × curated overlap).
+    hub_genes:
+      root: tables
+      name: hub_genes.tsv
+      format: tsv
+      producer: unimplemented_hub_genes
+      required: false
+      upstream: [wgcna_network, wgcna_module_trait, biology_pool]
+    prioritized_genes:
+      root: tables
+      name: prioritized_genes.tsv
+      format: tsv
+      producer: unimplemented_hub_genes
+      required: false
+
+  # ===== models (prognostic modeling + the signature) ========================
+  models:
+    univariate_cox:
+      root: tables
+      name: univariate_cox.tsv
+      format: tsv
+      producer: univariate_cox
+      upstream: [vst_batch_corrected, survival_table, biology_pool]
+      schema:
+        columns: [gene, HR, CI_lower, CI_upper, p_value]
+        min_rows: 1
+    uni_cox_forest:
+      root: figures
+      name: modeling/uni_cox_forest.pdf
+      format: pdf
+      producer: univariate_cox
+    lasso_model:
+      root: models
+      name: lasso_model.rds
+      format: rds
+      producer: lasso_selection
+      upstream: [univariate_cox]
+    lasso_signature:
+      root: tables
+      name: lasso_signature.tsv
+      format: tsv
+      producer: lasso_selection
+      description: >
+        LASSO-selected genes + penalized coefficients — the INTERMEDIATE
+        (multi-gene) signature that feeds the full multivariate model.
+      schema:
+        columns: [gene, lasso_coef]
+        min_rows: 1
+    lasso_cv_curve:
+      root: figures
+      name: modeling/lasso_cv_curve.pdf
+      format: pdf
+      producer: lasso_selection
+
+    # --- INTERMEDIATE model: full multivariate Cox on all LASSO genes ---------
+    # Higher-EPV, less parsimonious; retained as a scientific intermediate, NOT
+    # the published endpoint. The reduced model below is the publication result.
+    multivariate_model_full:
+      root: models
+      name: multivariate_model_full.rds
+      format: rds
+      producer: multivariate_full
+      upstream: [lasso_signature]
+      description: Full multivariate Cox model on all LASSO-selected genes (intermediate).
+    multivariate_coefficients_full:
+      root: tables
+      name: multivariate_coefficients_full.tsv
+      format: tsv
+      producer: multivariate_full
+      description: Per-gene HR/CI/p for the full multivariate model (source of the p<0.05 reduction).
+      schema:
+        columns: [gene, HR, CI_lower, CI_upper, p_value]
+        min_rows: 1
+    multivariate_forest_full:
+      root: figures
+      name: modeling/multivariate_forest_full.pdf
+      format: pdf
+      producer: multivariate_full
+
+    # --- ALTERNATIVE: reduced (parsimonious, high-EPV) signature --------------
+    # Produced by 07_reduced_model.R: genes passing p<0.05 in the full model,
+    # refit for parsimony. RESOLVED NOT canonical as of 2026-08-11: optimism_cv
+    # (framework mode, 50x10 nested CV) gave this arm (framework_reduced)
+    # corrected C=0.593 on 333/500 usable folds -- worse AND less stable than
+    # the full-model candidate below (corrected C=0.636, 497/500 folds). Kept
+    # as a documented alternative (still computed, still validated), but
+    # Stage E reads risk_scores_full / patient_strata_full, not these.
+    signature_genes:
+      root: models
+      name: signature_genes_{version}.tsv
+      format: tsv
+      producer: reduced_model
+      description: >
+        ALTERNATIVE prognostic signature (not canonical) — the reduced
+        multivariate Cox model (genes with p<0.05 in the full model), refit
+        for parsimony/interpretability. A GENERATED artifact, never a
+        hardcoded gene list; version-aware ({version}). See optimism_cv_metrics
+        (2026-08-11) for why risk_scores_full is canonical instead.
+      upstream: [multivariate_coefficients_full]
+      schema:
+        columns: [gene, coefficient]
+        min_rows: 1
+    final_model:
+      root: models
+      name: final_model.rds
+      format: rds
+      producer: reduced_model
+      description: >
+        The reduced-signature coxph object -- ALTERNATIVE, not canonical (see
+        signature_genes). Downstream consumers use multivariate_model_full.
+      upstream: [signature_genes]
+    risk_scores:
+      root: tables
+      name: risk_scores.tsv
+      format: tsv
+      producer: reduced_model
+      upstream: [final_model, vst_batch_corrected]
+      schema:
+        columns: [sample_id, risk_score]
+        min_rows: 1
+    risk_scores_rds:
+      root: models
+      name: risk_scores.rds
+      format: rds
+      producer: reduced_model
+    patient_strata:
+      root: tables
+      name: patient_strata.tsv
+      format: tsv
+      producer: reduced_model
+      upstream: [risk_scores, survival_table]
+      schema:
+        columns: [sample_id, risk_score, risk_group]
+        min_rows: 1
+    signature_forest:
+      root: figures
+      name: modeling/signature_forest.pdf
+      format: pdf
+      producer: reduced_model
+    km_risk_groups:
+      root: figures
+      name: modeling/km_risk_groups.pdf
+      format: pdf
+      producer: reduced_model
+    signature_roc:
+      root: figures
+      name: modeling/signature_roc.pdf
+      format: pdf
+      producer: reduced_model
+      
+    optimism_cv_metrics:
+      root: tables
+      name: optimism_cv_metrics.tsv
+      format: tsv
+      producer: optimism_cv
+      description: >
+        Nested-CV optimism-corrected C-index (leakage-free internal estimate).
+        One row per model arm. 2026-08-11 result (framework mode, seed 42,
+        50x10): framework_full corrected_c=0.6358 (497/500 folds) vs
+        framework_reduced corrected_c=0.5931 (333/500 folds) -- full model
+        wins on both accuracy and fold-completion stability, hence canonical.
+
+    optimism_cv_evaluations:
+      root: tables
+      name: optimism_cv_evaluations.tsv
+      format: tsv
+      producer: optimism_cv
+      description: >
+        Fold-level held-out and training C-index values from repeated nested
+        cross-validation. Contains repeat and fold identifiers for each
+        completed evaluation and provides the underlying distribution used
+        to visualize internal validation performance.
+
+    optimism_cv_plot:
+      root: figures
+      name: modeling/optimism_cv_cindex.pdf
+      format: pdf
+      producer: optimism_cv
+      description: >
+        Distribution of held-out C-index values across repeated nested
+        cross-validation for the canonical 13-gene prognostic model.
+        Individual completed validation folds are shown together with the
+        mean held-out, optimism-corrected, and apparent C-index estimates.
+    
+    # Added 2026-08-14, user-requested: a SEPARATE, lighter 10x10 (100-fold)
+    # nested-CV diagnostic on the framework_full arm only (09_optimism_cv_
+    # 10x10_full.R). Does NOT alter or replace optimism_cv_metrics above --
+    # that stays the canonical 50x10 (500-fold) basis for the framework_full
+    # vs framework_reduced/framework_rsf decision. This is a faster
+    # comparison check plus two things the canonical run doesn't separately
+    # report: optimism-corrected time-dependent AUC (IPCW, timeROC) and a
+    # gene-selection-frequency table (how stable the 13-gene signature is
+    # under repeated resampling, at the lighter 100-fold scale).
+    optimism_cv_10x10_full:
+      root: tables
+      name: optimism_cv_10x10_full.tsv
+      format: tsv
+      producer: optimism_cv_10x10_full
+      required: false
+      description: 10x10 (100-fold) nested-CV optimism-corrected C-index, framework_full arm only. Standalone diagnostic -- see optimism_cv_metrics for the canonical 50x10 decision.
+      upstream: [vst_batch_corrected, survival_table, biology_pool]
+    optimism_cv_10x10_auc:
+      root: tables
+      name: optimism_cv_10x10_auc.tsv
+      format: tsv
+      producer: optimism_cv_10x10_full
+      required: false
+      description: Optimism-corrected time-dependent AUC (IPCW/timeROC, validation.time_roc_points horizons) from the same 10x10 nested-CV loop, one row per horizon.
+      upstream: [vst_batch_corrected, survival_table, biology_pool]
+    optimism_cv_10x10_gene_frequency:
+      root: tables
+      name: optimism_cv_10x10_gene_frequency.tsv
+      format: tsv
+      producer: optimism_cv_10x10_full
+      required: false
+      description: How often each candidate gene was reselected by the fold-local univariate->LASSO->multivariate pipeline across the 100 folds -- a signature-stability readout not exposed by the canonical run's output.
+      upstream: [vst_batch_corrected, survival_table, biology_pool]
+
+    # --- CANONICAL: full-model (all-13-LASSO-gene) signature ------------------
+    # Promoted 2026-08-11 (see optimism_cv_metrics above): beats the reduced
+    # signature on optimism-corrected C-index (0.636 vs 0.593) AND completes
+    # far more nested-CV folds cleanly (497/500 vs 333/500 -- the p<0.05 gene
+    # filter is itself unstable across folds, only 2/13 genes survive it on
+    # the full data and that set isn't guaranteed to reappear per-fold).
+    # Reuses multivariate_model_full's already-fit coefficients directly -- no
+    # refit needed, unlike reduced_model. This is what Stage E consumes.
+    risk_scores_full:
+      root: tables
+      name: risk_scores_full.tsv
+      format: tsv
+      producer: full_model_signature
+      description: CANONICAL risk score -- see optimism_cv_metrics for the 2026-08-11 decision.
+      upstream: [multivariate_model_full, vst_batch_corrected]
+      schema:
+        columns: [sample_id, risk_score]
+        min_rows: 1
+    risk_scores_full_rds:
+      root: models
+      name: risk_scores_full.rds
+      format: rds
+      producer: full_model_signature
+    patient_strata_full:
+      root: tables
+      name: patient_strata_full.tsv
+      format: tsv
+      producer: full_model_signature
+      description: CANONICAL patient stratification -- feeds all of Stage E.
+      upstream: [risk_scores_full, survival_table]
+      schema:
+        columns: [sample_id, risk_score, risk_group]
+        min_rows: 1
+    km_risk_groups_full:
+      root: figures
+      name: modeling/km_risk_groups_full.pdf
+      format: pdf
+      producer: full_model_signature
+    signature_roc_full:
+      root: figures
+      name: modeling/signature_roc_full.pdf
+      format: pdf
+      producer: full_model_signature
+    figure_2d_risk_signature:
+      root: figures
+      name: modeling/figure_2D_risk_signature.pdf
+      format: pdf
+      producer: figure_2d_risk_signature
+      description: >
+        Figure 2D: canonical risk-score distribution, survival status, and
+        expression heatmap of the 13-gene prognostic signature, with patients
+        ordered by the existing canonical risk score.
+      upstream: [risk_scores_full, patient_strata_full, vst_batch_corrected, multivariate_coefficients_full]
+
+  # ===== validation (internal + external) ====================================
+  # Repointed 2026-08-11: these all consumed the reduced signature's
+  # patient_strata/risk_scores/final_model; now consume the canonical
+  # full-model equivalents (patient_strata_full/risk_scores_full/
+  # multivariate_model_full) -- see optimism_cv_metrics decision above.
+  validation:
+    km_internal:
+      root: tables
+      name: km_internal.tsv
+      format: tsv
+      producer: km_analysis
+      description: Overall High-vs-Low log-rank/HR summary (risk_group as a binary term).
+      upstream: [patient_strata_full, survival_table]
+    km_internal_plot:
+      root: figures
+      name: validation/km_internal.pdf
+      format: pdf
+      producer: km_analysis
+      description: Overall Kaplan-Meier curve, High vs Low risk.
+    km_by_stage:
+      root: figures
+      name: validation/km_by_stage.pdf
+      format: pdf
+      producer: km_analysis
+      description: >
+        KM curves faceted by broad FIGO stage (Early I-IIA vs Late IIB-IV) --
+        tests whether the risk-group split holds within each stage bucket,
+        not just because it's a stage proxy.
+    cox_adjusted:
+      root: tables
+      name: cox_adjusted.tsv
+      format: tsv
+      producer: km_analysis
+      description: >
+        Multivariate Cox: risk_score adjusted for age_years + figo_stage (when
+        available) -- tests whether the risk score adds prognostic value
+        beyond known clinical covariates.
+      upstream: [patient_strata_full, survival_table]
+      schema:
+        columns: [term, HR, HR_lo, HR_hi, p]
+        min_rows: 1
+    time_roc_auc:
+      root: tables
+      name: time_roc_auc.tsv
+      format: tsv
+      producer: time_roc
+      upstream: [risk_scores_full, survival_table]
+    time_roc_plot:
+      root: figures
+      name: validation/time_roc.pdf
+      format: pdf
+      producer: time_roc
+    calibration_plot:
+      root: figures
+      name: validation/calibration.pdf
+      format: pdf
+      producer: calibration_dca_nomogram
+    calibration_stats:
+      root: tables
+      name: calibration_stats.tsv
+      format: tsv
+      producer: calibration_dca_nomogram
+      description: >
+        Per-quintile observed (KM) vs predicted (Cox) survival at each
+        validation.calibration_times horizon, plus mean absolute calibration
+        error per horizon. Added 2026-08-11 -- the reference produces this
+        table (calibration_stats.tsv) but it was missing from this registry.
+      schema:
+        columns: [score_group, n, events, mean_pred, obs_surv, year, time_days]
+        min_rows: 1
+    dca_plot:
+      root: figures
+      name: validation/dca.pdf
+      format: pdf
+      producer: calibration_dca_nomogram
+    nomogram_plot:
+      root: figures
+      name: validation/nomogram.pdf
+      format: pdf
+      producer: calibration_dca_nomogram
+      description: >
+        Nomogram on risk_score + age_years + stage_group (Early I / Locally
+        Advanced II / Late III-IV). Scope note: the reference splits this into
+        a separate, much later Stage E.8 script (14_nomogram.R) that also
+        bootstraps the nomogram's own calibration (200 reps x 3 horizons) and
+        writes a per-patient score table -- neither of those is a declared
+        artifact here, so this rule builds the nomogram figure only, without
+        the expensive bootstrap calibration or score table.
+    geo_val_metrics:
+      root: tables
+      name: external/{geo_acc}_validation_metrics.tsv
+      format: tsv
+      producer: geo_external_validation
+      required: false
+      # Repointed 2026-08-13 from multivariate_model_full to
+      # multivariate_coefficients_full: applying the fixed 13-gene model to
+      # an external cohort is done via a weighted-sum of the model's own
+      # fitted coefficients (same reuse pattern as 07b_full_model_signature.R
+      # / cgci_external_validation), not predict() -- avoids coxph's
+      # backtick-quoted term-name matching entirely, confirmed the safer path
+      # empirically while building the CGCI-HTMCP-CC validation.
+      upstream: [multivariate_coefficients_full, geo_counts, geo_survival]
+      description: >
+        3-arm evaluation (A fixed-beta, PRIMARY; B z-score-transfer; C refit +
+        10-fold CV) against GSE44001 (Mao et al. 2013, 300 Stage-IB cervical
+        cancer, Illumina DASL microarray). NOTE: endpoint mismatch -- trained
+        on OS, this cohort provides DFS only (verified against GEO's own
+        sample records, not assumed).
+    geo_val_coefficients:
+      root: tables
+      name: external/{geo_acc}_refit_coefficients.tsv
+      format: tsv
+      producer: geo_external_validation
+      required: false
+      description: >
+        Per-gene TCGA beta vs GSE44001-refit (z-scored) beta/HR/p + direction
+        concordance -- same shape as cgci_val_coefficients.
+    geo_val_km:
+      root: figures
+      name: external/{geo_acc}_km.pdf
+      format: pdf
+      producer: geo_external_validation
+      required: false
+    geo_val_roc:
+      root: figures
+      name: external/{geo_acc}_roc.pdf
+      format: pdf
+      producer: geo_external_validation
+      required: false
+
+  # ===== external_cgci ========================================================
+  # Added 2026-08-13: TRUE external validation on CGCI-HTMCP-CC (GDC program,
+  # independent HIV+ Ugandan cervical cancer cohort) -- platform-matched
+  # (bulk RNA-seq STAR-Counts, same family as TCGA training) AND
+  # endpoint-matched (overall survival), unlike a microarray/PFS-only GEO
+  # cohort. Mirrors LactoMap_rerun's 22_fetch_cgci_htmcp.py +
+  # 23_cgci_external_validation.R, adapted:
+  #   - Applies THIS replica's canonical full 13-gene multivariate model's
+  #     OWN fitted coefficients (multivariate_coefficients_full.tsv$coef,
+  #     weighted sum against CGCI VST -- same reuse pattern as
+  #     07b_full_model_signature.R) instead of the reference's hand-copied
+  #     3-gene CSRP2/ALDOC/JUN toy-signature beta constants.
+  #   - RNA-seq raw STAR files: manually fetched by the user (gdc-client +
+  #     manifest), read directly from project.yaml source_data.cgci_htmcp_dir
+  #     -- no fetch script (data acquisition policy).
+  #   - Clinical/OS: manually fetched from the GDC Portal as a clinical TSV
+  #     export bundle (same flow as the primary TCGA cohort's own export) +
+  #     cleaned by the standalone scripts/00_clean_cgci_clinical_export.R
+  #     utility (same manual-fetch-then-clean pattern as
+  #     00_clean_gdc_clinical_export.R) -- cgci_clinical_os below is that
+  #     cleaning script's OUTPUT, producer: external like clinical_raw_csv.
+  #   - Limitations (HIV+ population, small n~118-122, short follow-up
+  #     ~2.4yr) discussed with the user before building this; see this
+  #     replica's chat history / commit notes, not restated here.
+  external_cgci:
+    cgci_clinical_os:
+      root: external
+      name: CGCI-HTMCP/clinical_os.tsv
+      format: tsv
+      producer: external
+      description: >
+        Cleaned CGCI-HTMCP-CC clinical/OS table (case, vital_status,
+        OS.event, OS.time, age_days, figo_stage, primary_diagnosis) --
+        produced by the standalone scripts/00_clean_cgci_clinical_export.R
+        utility from a manually-fetched GDC API export, NOT by a Snakemake
+        rule (same pattern as clinical_raw_csv / 00_clean_gdc_clinical_export.R).
+      schema:
+        columns: [case, vital_status, OS.event, OS.time]
+        min_rows: 1
+    cgci_val_metrics:
+      root: tables
+      name: external/cgci_htmcp_validation_metrics.tsv
+      format: tsv
+      producer: cgci_external_validation
+      required: false
+      upstream: [multivariate_coefficients_full, cgci_clinical_os]
+      description: >
+        3-arm evaluation (A fixed-beta VST [PRIMARY], B z-score-transfer,
+        C refit + 10-fold CV) -- HR, C-index, 1yr/2yr time-dependent AUC per arm.
+    cgci_val_coefficients:
+      root: tables
+      name: external/cgci_htmcp_refit_coefficients.tsv
+      format: tsv
+      producer: cgci_external_validation
+      required: false
+      description: >
+        Per-gene TCGA beta vs CGCI-refit (z-scored) beta/HR/p + direction
+        concordance -- tests whether each gene's effect direction replicates.
+    cgci_val_km:
+      root: figures
+      name: external/cgci_htmcp_km.pdf
+      format: pdf
+      producer: cgci_external_validation
+      required: false
+    cgci_val_roc:
+      root: figures
+      name: external/cgci_htmcp_roc.pdf
+      format: pdf
+      producer: cgci_external_validation
+      required: false
+
+  # ===== immune ==============================================================
+  # Built 2026-08-12. Reimplemented natively in R (GSVA::gsva ssGSEA), same
+  # pattern as pathway_enrichment: the reference's 05_immune_infiltration.R is
+  # a one-line stub that shells out to 05_immune_infiltration.py (R->CSV->
+  # subprocess->gseapy, with a hardcoded local R path) -- rejected here
+  # for the same reason as the reference's mutation/CNV/methylation fetch
+  # scripts: an undeclared side-script outside the DAG. bioconductor-gsva was
+  # already in r-enrichment.yaml (added for pathway_enrichment's GSEA), so no
+  # new env dependency was needed.
+  #
+  # validation.immune.methods (params.yaml) lists [CIBERSORT, ssGSEA, ESTIMATE]
+  # -- only ssGSEA is actually implemented here, same gap as the reference
+  # (whose own script, despite the config, also only computes ssGSEA). Not
+  # silently narrowed: CIBERSORT needs its licensed source + LM22 signature
+  # matrix (registration required at cibersortx.stanford.edu, not
+  # redistributable, not on conda/bioconda); ESTIMATE needs the `estimate`
+  # R-Forge package's own SI_geneset.gmt (also not on conda/bioconda, and not
+  # something to hand-reconstruct from memory -- an approximate/wrong 282-gene
+  # stromal+immune signature would be worse than not computing it). Both are
+  # blocked pending manual acquisition, not implemented as approximations --
+  # see immune_cell_fractions / estimate_scores below.
+  immune:
+    immune_cell_fractions:
+      root: tables
+      name: immune_cell_fractions.tsv
+      format: tsv
+      producer: immune_infiltration
+      required: false
+      upstream: [vst_batch_corrected, patient_strata_full, omics_strata_table]
+      description: >
+        NOT IMPLEMENTED as of 2026-08-12 -- true CIBERSORT deconvolution needs
+        licensed source + LM22 signature matrix (manual registration at
+        cibersortx.stanford.edu), never fetched -- and confirmed this is not
+        a gap relative to the reference either (LactoMap_rerun never runs
+        real CIBERSORT anywhere; see 05_immune_infiltration.R header). Script
+        writes a placeholder table with a `note` column, satisfying the
+        Snakemake output contract without faking cell fractions.
+    immune_ssgsea:
+      root: tables
+      name: immune_ssgsea_scores.tsv
+      format: tsv
+      producer: immune_infiltration
+      required: false
+    immune_group_comparison:
+      root: tables
+      name: immune_group_comparison.tsv
+      format: tsv
+      producer: immune_infiltration
+      required: false
+      upstream: [immune_ssgsea]
+    estimate_scores:
+      root: tables
+      name: estimate_scores.tsv
+      format: tsv
+      producer: immune_infiltration
+      required: false
+      description: >
+        SOFT-OPTIONAL as of 2026-08-12 -- ESTIMATE (Yoshihara et al.) is a
+        package install (R-Forge, not conda/bioconda), not manually-fetched
+        raw data -- the package bundles its own signature genes internally.
+        05_immune_infiltration.R runs it for real if `estimate` is installed
+        in the r-enrichment env, else writes a placeholder + install command.
+    immune_boxplot:
+      root: figures
+      name: validation/immune_boxplot.pdf
+      format: pdf
+      producer: immune_infiltration
+      required: false
+
+    # Added 2026-08-12: closes a gap vs the reference, which computes this in
+    # 06_estimate_immune_checkpoint.R (immune checkpoint gene expression by
+    # risk group) -- zero acquisition blockers, pure VST expression, so built
+    # immediately rather than left as a documented gap.
+    checkpoint_expression:
+      root: tables
+      name: checkpoint_expression.tsv
+      format: tsv
+      producer: immune_checkpoint
+      required: false
+      upstream: [vst_batch_corrected, patient_strata_full]
+    checkpoint_boxplot:
+      root: figures
+      name: validation/checkpoint_boxplot.pdf
+      format: pdf
+      producer: immune_checkpoint
+      required: false
+
+    # Added 2026-08-12: closes a second reference gap (17_hypoxia_immune_
+    # correlation.R + 21_lactate_immune_analysis.R) -- tests whether the
+    # hypoxia/Warburg-lactate programme driving the risk score also
+    # correlates with the immune-cell depletion found by immune_infiltration.
+    hypoxia_score:
+      root: tables
+      name: hypoxia_scores.tsv
+      format: tsv
+      producer: mechanism_immune_correlation
+      required: false
+      description: Per-sample mean z-score over hypoxia_genes.tsv (260-gene Buffa/Winter/HALLMARK union).
+    warburg_score:
+      root: tables
+      name: warburg_scores.tsv
+      format: tsv
+      producer: mechanism_immune_correlation
+      required: false
+      description: >
+        Per-sample mean z-score over a 9-gene canonical Warburg/lactate-export
+        panel (ALDOC, LDHA, SLC16A3, SLC2A1, PKM, ENO1, HIF1A, LDHB, SLC16A1)
+        -- distinct from lactylation_genes.tsv, which curates lactylation-PTM
+        writer/reader/eraser genes, not glycolysis/lactate-transport genes.
+    mechanism_immune_correlation:
+      root: tables
+      name: mechanism_immune_correlation.tsv
+      format: tsv
+      producer: mechanism_immune_correlation
+      required: false
+      upstream: [hypoxia_score, warburg_score, immune_ssgsea]
+    mechanism_immune_plot:
+      root: figures
+      name: validation/mechanism_immune_correlation.pdf
+      format: pdf
+      producer: mechanism_immune_correlation
+      required: false
+
+    # Added 2026-08-12: soft-optional CIBERSORT inputs, same pattern as
+    # msigdb_hallmark in the genesets group -- resolved via boot$art() (not a
+    # declared Snakemake input), checked with file.exists() at runtime.
+    # NOT yet manually fetched. To enable real CIBERSORT deconvolution:
+    #   1. Register at https://cibersortx.stanford.edu and request the
+    #      classic CIBERSORT source-mode download (CIBERSORT.R + LM22.txt) --
+    #      NOT the newer Docker/API-token-only CIBERSORTx mode, which needs a
+    #      different integration (network calls to a container, not a local
+    #      R function) and isn't what this branch implements.
+    #   2. Place the two files at data/external/CIBERSORT.R and
+    #      data/external/LM22.txt.
+    #   3. Rerun immune_infiltration -- 05_immune_infiltration.R detects both
+    #      files and runs real deconvolution instead of the placeholder.
+    cibersort_script:
+      root: external
+      name: CIBERSORT.R
+      format: txt
+      producer: manual_fetch
+      required: false
+      description: >
+        NOT YET fetched. Licensed source script from cibersortx.stanford.edu
+        (registration required, not redistributable) -- classic v1
+        CIBERSORT.R source mode, not the newer Docker/API-only CIBERSORTx.
+    cibersort_lm22:
+      root: external
+      name: LM22.txt
+      format: tsv
+      producer: manual_fetch
+      required: false
+      description: >
+        NOT YET fetched. LM22 signature matrix (22 immune cell types x 547
+        genes) from cibersortx.stanford.edu, same registration as
+        cibersort_script.
+
+    # Added 2026-08-13: closes a third reference gap identified against
+    # LactoMap_rerun's 18_tme_phenotype.R -- classifies samples into
+    # Inflamed/Excluded/Desert spatial immune phenotypes by crossing a
+    # cytolytic-activity score (CYT: CD8A/CD8B/GZMA/GZMB/PRF1) against
+    # ESTIMATE's ImmuneScore. Depends on real estimate_scores (not a
+    # placeholder) -- ImmuneScore is core to the classification, unlike
+    # CIBERSORT which nothing here needs.
+    tme_phenotype:
+      root: tables
+      name: tme_phenotype.tsv
+      format: tsv
+      producer: tme_phenotype
+      required: false
+      upstream: [vst_batch_corrected, patient_strata_full, estimate_scores, immune_ssgsea]
+    tme_phenotype_features:
+      root: figures
+      name: validation/tme_phenotype_features.pdf
+      format: pdf
+      producer: tme_phenotype
+      required: false
+    tme_phenotype_survival:
+      root: figures
+      name: validation/tme_phenotype_survival.pdf
+      format: pdf
+      producer: tme_phenotype
+      required: false
+   
+   # Publication Figure 8D — cytolytic activity and immune associations.
+    figure_8d_cytolytic_activity:
+      root: figures
+      name: validation/figure_8d_cytolytic_activity.pdf
+      format: pdf
+      producer: figure_8d_cytolytic_activity
+      required: false
+      upstream: [tme_phenotype, cyt_correlations, patient_strata_full]
+
+    # Publication Figure 8E — TME phenotype composition by prognostic risk.
+    figure_8e_tme_phenotype:
+      root: figures
+      name: validation/figure_8e_tme_phenotype.pdf
+      format: pdf
+      producer: figure_8e_tme_phenotype
+      required: false
+      upstream: [tme_phenotype]
+
+    # Added 2026-08-13, user-requested: CYT score Spearman-correlated against
+    # warburg_score, hypoxia_score, continuous risk_score, CD8_T_cells,
+    # NK_cells (ssGSEA), and CD276/B7-H3 expression (VST).
+    cyt_correlations:
+      root: tables
+      name: cyt_correlations.tsv
+      format: tsv
+      producer: tme_phenotype
+      required: false
+      upstream: [vst_batch_corrected, patient_strata_full, hypoxia_score, warburg_score, immune_ssgsea]
+
+  # ===== tls ===================================================================
+  # Added 2026-08-13, user-requested: TLS (tertiary lymphoid structure)
+  # transcriptional-proxy analysis. IMPORTANT citation note: both TLS
+  # signatures below are Cabrita et al. 2020 (Nature) -- the 12-chemokine
+  # signature (Coppola 2011 / Messina 2012 origin, adopted by Cabrita) and
+  # Cabrita's own second 9-gene signature. There is deliberately no "Meylan"
+  # signature here -- the commonly-circulated "Meylan 9-gene TLS signature"
+  # (as hardcoded in LactoMap_rerun's 19_tls_analysis.R) was verified
+  # 2026-08-13 to be a misattribution of Cabrita's own signature; Meylan et
+  # al. 2022's real original signature is an unpublished 29-gene set not
+  # publicly reconstructable. See 12_tls_analysis.R's header for the full
+  # citation-verification trail. All scores are transcriptional PROXIES for
+  # TLS-associated activity, not direct evidence of physical TLS structures.
+  tls:
+    tls_scores:
+      root: tables
+      name: tls_scores.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: >
+        Per-sample cabrita_chemokine_12 / cabrita_9gene / cxcl13 mean
+        z-scores, joined with risk_group/risk_score/tme_phenotype.
+      upstream: [vst_batch_corrected, patient_strata_full, tme_phenotype]
+    tls_group_comparison:
+      root: tables
+      name: tls_group_comparison.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: High vs Low risk group Wilcoxon per TLS signature (n, median/IQR, direction, p, padj, rank-biserial r).
+      upstream: [tls_scores]
+    tls_risk_score_correlation:
+      root: tables
+      name: tls_risk_score_correlation.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: Spearman correlation of each TLS signature vs continuous risk_score.
+      upstream: [tls_scores]
+    tls_immune_landscape_correlation:
+      root: tables
+      name: tls_immune_landscape_correlation.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: >
+        Spearman correlation of each TLS signature vs B_cells, CD8_T_cells,
+        NK_cells, Dendritic_cells, CYT_score, M2_Macrophages, MDSC,
+        Neutrophils, immune_score, stromal_score -- BH-corrected within each
+        TLS signature's 10-measure family.
+      upstream: [tls_scores, immune_ssgsea, tme_phenotype, estimate_scores]
+    tls_mechanistic_correlation:
+      root: tables
+      name: tls_mechanistic_correlation.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: >
+        Spearman correlation of each TLS signature vs hypoxia_score,
+        warburg_score, CD276 (VST) -- tests, does not assume, the
+        hypoxia/Warburg-suppresses-TLS hypothesis; BH-corrected within each
+        TLS signature's 3-measure family.
+      upstream: [tls_scores, hypoxia_score, warburg_score, vst_batch_corrected]
+    tls_phenotype_comparison:
+      root: tables
+      name: tls_phenotype_comparison.tsv
+      format: tsv
+      producer: tls_analysis
+      required: false
+      description: >
+        Kruskal-Wallis of each TLS signature across Inflamed/Excluded/Desert
+        tme_phenotype, with BH-corrected pairwise post-hoc only when KW is
+        significant. CYT_score/ImmuneScore are deliberately NOT tested here
+        (they define the phenotype -- would be circular).
+      upstream: [tls_scores, tme_phenotype]
+    tls_boxplot:
+      root: figures
+      name: validation/tls_boxplot.pdf
+      format: pdf
+      producer: tls_analysis
+      required: false
+    tls_phenotype_plot:
+      root: figures
+      name: validation/tls_phenotype_plot.pdf
+      format: pdf
+      producer: tls_analysis
+      required: false
+    tls_correlation_plot:
+      root: figures
+      name: validation/tls_correlation_plot.pdf
+      format: pdf
+      producer: tls_analysis
+      required: false
+
+  # ===== apm ===================================================================
+  # Added 2026-08-13: closes a reference gap found in a full cross-check of
+  # LactoMap_rerun (20_apm_analysis.R). Canonical antigen-presentation gene
+  # sets (MHC-I, MHC-II, IFN-gamma signaling) -- not disputed/ambiguous
+  # published signatures like the TLS gene sets were, no citation-
+  # verification issue. Reuses patient_strata_full/immune_ssgsea entirely;
+  # only the 3 APM module scores themselves are computed fresh.
+  apm:
+    apm_scores:
+      root: tables
+      name: apm_scores.tsv
+      format: tsv
+      producer: apm_analysis
+      required: false
+      description: Per-sample apm_mhc1/apm_mhc2/apm_ifn mean z-scores, joined with risk_group/risk_score.
+      upstream: [vst_batch_corrected, patient_strata_full]
+    apm_group_comparison:
+      root: tables
+      name: apm_group_comparison.tsv
+      format: tsv
+      producer: apm_analysis
+      required: false
+      description: High vs Low risk group Wilcoxon per APM module (n, median, direction, p, padj).
+      upstream: [apm_scores]
+    apm_risk_score_correlation:
+      root: tables
+      name: apm_risk_score_correlation.tsv
+      format: tsv
+      producer: apm_analysis
+      required: false
+      description: >
+        Spearman correlation of each APM module vs continuous risk_score --
+        added beyond the reference's ad hoc scatter figure, matching this
+        replica's binary+continuous testing convention.
+      upstream: [apm_scores]
+    apm_immune_correlation:
+      root: tables
+      name: apm_immune_correlation.tsv
+      format: tsv
+      producer: apm_analysis
+      required: false
+      description: Spearman correlation of each APM module vs all 12 ssGSEA immune cell types, BH-corrected within each module.
+      upstream: [apm_scores, immune_ssgsea]
+    apm_violin:
+      root: figures
+      name: validation/apm_violin.pdf
+      format: pdf
+      producer: apm_analysis
+      required: false
+    apm_gene_heatmap:
+      root: figures
+      name: validation/apm_gene_heatmap.pdf
+      format: pdf
+      producer: apm_analysis
+      required: false
+    apm_immune_corr_plot:
+      root: figures
+      name: validation/apm_immune_corr_plot.pdf
+      format: pdf
+      producer: apm_analysis
+      required: false
+    apm_survival_plot:
+      root: figures
+      name: validation/apm_survival_plot.pdf
+      format: pdf
+      producer: apm_analysis
+      required: false
+
+  # ===== lactylation ==========================================================
+  # Added 2026-08-13, user-requested: tests whether the curated 21-gene
+  # lactylation-associated transcriptional program (writer/eraser/reader/
+  # substrate panel, every gene individually PMID-verified -- see
+  # lactylation_genes below) is associated with the established high-risk
+  # immune phenotype. Score named lactylation_associated_score throughout
+  # (never "lactylation score") -- it is a transcriptional proxy (VST mean
+  # z-score over the 21-gene panel), NOT a biochemical protein/histone
+  # lactylation measurement, same "_associated_" naming discipline as the
+  # TLS module. PKM2 (the curated table's literature/isoform name) resolves
+  # to VST's actual HGNC symbol PKM -- see script header for the alias.
+  # Reuses immune_ssgsea/tme_phenotype/estimate_scores/tls_scores/apm_scores/
+  # hypoxia_score/warburg_score entirely; only the new score itself and its
+  # correlations are computed. Correlation family is DELIBERATELY one single
+  # 24-measure BH-FDR family (continuous risk_score + 12 ssGSEA cell types +
+  # CYT_score + ImmuneScore + 3 TLS signatures + 3 APM modules + CD276 +
+  # hypoxia_score + warburg_score) per explicit user instruction, unlike the
+  # per-module/per-signature family split used by apm_immune_correlation /
+  # tls_immune_landscape_correlation+tls_mechanistic_correlation.
+  lactylation:
+    lactylation_scores:
+      root: tables
+      name: lactylation_scores.tsv
+      format: tsv
+      producer: lactylation_immune_correlation
+      required: false
+      description: Per-sample lactylation_associated_score (mean z-score over the curated 21-gene panel, VST batch-corrected), joined with risk_group/risk_score.
+      upstream: [vst_batch_corrected, lactylation_genes, patient_strata_full]
+    lactylation_group_comparison:
+      root: tables
+      name: lactylation_group_comparison.tsv
+      format: tsv
+      producer: lactylation_immune_correlation
+      required: false
+      description: High vs Low risk group Wilcoxon on lactylation_associated_score (n, median/IQR, direction, p, padj, rank-biserial r).
+      upstream: [lactylation_scores]
+    lactylation_immune_correlation:
+      root: tables
+      name: lactylation_immune_correlation.tsv
+      format: tsv
+      producer: lactylation_immune_correlation
+      required: false
+      description: >
+        Spearman correlation of lactylation_associated_score vs the complete
+        predefined 24-measure family (risk_score, 12 ssGSEA immune cell
+        types, CYT_score, ImmuneScore, 3 TLS signatures, 3 APM modules,
+        CD276, hypoxia_score, warburg_score) -- BH-FDR corrected across all
+        24 as ONE family, not per sub-group.
+      upstream: [lactylation_scores, immune_ssgsea, tme_phenotype, estimate_scores, tls_scores, apm_scores, hypoxia_score, warburg_score]
+    lactylation_boxplot:
+      root: figures
+      name: validation/lactylation_boxplot.pdf
+      format: pdf
+      producer: lactylation_immune_correlation
+      required: false
+    lactylation_correlation_plot:
+      root: figures
+      name: validation/lactylation_correlation_plot.pdf
+      format: pdf
+      producer: lactylation_immune_correlation
+      required: false
+
+  # ===== enrichment ==========================================================
+  # upstream fixed 2026-08-11: was [deg_results_sig, candidate_genes], both
+  # removed from the registry by the 2026-08-04 DEG-drop decision (stale
+  # reference, caught while repointing Stage E to the canonical full-model
+  # signature). Actual pathway_enrichment inputs are the risk-group DEG
+  # (limma, vst_batch_corrected vs patient_strata_full's risk_group) per the
+  # plan in CLAUDE.md.
+  enrichment:
+    risk_deg_limma:
+      root: tables
+      name: risk_deg_limma.tsv
+      format: tsv
+      producer: pathway_enrichment
+      upstream: [vst_batch_corrected, patient_strata_full]
+      description: >
+        High-vs-Low risk-group DEG (limma, genome-wide across all VST genes,
+        not just biology_pool) -- ranking input for GSEA and the gene
+        universe/significant-gene source for GO/KEGG ORA. Added 2026-08-11;
+        the reference's own script comment names this exact table
+        (risk_deg_limma.tsv) but it wasn't in this registry.
+      schema:
+        columns: [gene, logFC, t, P.Value, adj.P.Val]
+        min_rows: 1
+    go_enrichment:
+      root: tables
+      name: go_enrichment.tsv
+      format: tsv
+      producer: pathway_enrichment
+      upstream: [vst_batch_corrected, patient_strata_full]
+    kegg_enrichment:
+      root: tables
+      name: kegg_enrichment.tsv
+      format: tsv
+      producer: pathway_enrichment
+      description: >
+        ORA via clusterProfiler::enrichKEGG (KEGG REST API -- needs internet
+        at run time). Soft-fails to an empty table with a `note` column and a
+        logged warning if the API call fails, rather than crashing the rule.
+    gsea_results:
+      root: tables
+      name: gsea_results.tsv
+      format: tsv
+      producer: pathway_enrichment
+      description: >
+        Pre-ranked GSEA (limma t-statistic) against CUSTOM_HYPOXIA +
+        CUSTOM_LACTYLATION always, plus HALLMARK_* sets when
+        data/external/msigdb_hallmark.gmt has been manually fetched (see
+        msigdb_hallmark's description -- optional, untracked by Snakemake).
+    enrichment_dotplot:
+      root: figures
+      name: validation/enrichment_dotplot.pdf
+      format: pdf
+      producer: pathway_enrichment
+      description: NES summary dot plot across all tested GSEA gene sets.
+    figure_3_transcriptome:
+      root: figures
+      name: validation/figure_3_transcriptome.pdf
+      format: pdf
+      producer: figure_3_transcriptome
+      description: >
+        Figure 3: transcriptome-wide differential-expression and
+        pathway-enrichment characterization of the canonical prognostic
+        risk groups.
+      upstream:
+        - risk_deg_limma
+        - go_enrichment
+        - kegg_enrichment
+        - gsea_results
+        - vst_batch_corrected
+        - patient_strata_full
+   
+
+  # ===== multiomics ({omics} in mutation|cnv|mirna) ==========================
+  # methylation removed 2026-08-13: raw data landed and is now consumed by a
+  # DEDICATED rule (see `methylation` group below), not this wildcard --
+  # its analysis (promoter-CpG DMP calling, signature-gene promoter
+  # methylation, methylation-expression correlation) doesn't fit the single
+  # burden/DE-test contract this wildcard enforces for mirna/cnv.
+  multiomics:
+    omics_strata_table:
+      root: tables
+      name: multiomics/{omics}_strata.tsv
+      format: tsv
+      producer: multi_omics_validation
+      required: false
+      description: Per-omics stratum association table; one parametrized rule covers all layers.
+      upstream: [patient_strata_full, risk_deg_limma, gsea_results]
+    omics_strata_plot:
+      root: figures
+      name: validation/multiomics/{omics}_overview.pdf
+      format: pdf
+      producer: multi_omics_validation
+      required: false
+
+  # ===== methylation ===========================================================
+  # Added 2026-08-13: dedicated Stage E branch (not the multiomics {omics}
+  # wildcard -- see comment above) mirroring LactoMap_rerun's
+  # 13_methylation_analysis.R, retargeted at this replica's canonical
+  # 13-gene lasso_signature instead of the reference's CSRP2/ALDOC/JUN toy
+  # signature. Thresholds: config/params.yaml validation.methylation.*.
+  methylation:
+    methylation_global:
+      root: tables
+      name: methylation_global.tsv
+      format: tsv
+      producer: methylation_analysis
+      required: false
+      description: Per-sample global methylation summary (mean_beta, pct_hyper, pct_hypo) vs risk group.
+      upstream: [patient_strata_full]
+    methylation_dmp:
+      root: tables
+      name: methylation_dmp.tsv
+      format: tsv
+      producer: methylation_analysis
+      required: false
+      description: >
+        Differentially methylated promoter CpGs (limma, High vs Low risk),
+        annotated with HM450 gene/context (IlluminaHumanMethylation450kanno.ilmn12.hg19).
+    methylation_sig_genes:
+      root: tables
+      name: methylation_sig_genes.tsv
+      format: tsv
+      producer: methylation_analysis
+      required: false
+      description: Promoter methylation (mean beta) of the 13-gene lasso_signature, per sample.
+      upstream: [lasso_signature]
+    methylation_volcano:
+      root: figures
+      name: validation/methylation_volcano.pdf
+      format: pdf
+      producer: methylation_analysis
+      required: false
+    methylation_heatmap:
+      root: figures
+      name: validation/methylation_heatmap.pdf
+      format: pdf
+      producer: methylation_analysis
+      required: false
+    methylation_sig_genes_plot:
+      root: figures
+      name: validation/methylation_sig_genes.pdf
+      format: pdf
+      producer: methylation_analysis
+      required: false
+    methylation_expression_corr:
+      root: figures
+      name: validation/methylation_expression_corr.pdf
+      format: pdf
+      producer: methylation_analysis
+      required: false
+      upstream: [vst_batch_corrected]
+
+  # ===== mutation =============================================================
+  # Added 2026-08-14, user-requested. READ-ONLY with respect to the canonical
+  # 13-gene risk model (multivariate_coefficients_full/patient_strata_full) --
+  # this is a genomic validation layer, never a refit. See
+  # 12_mutation_analysis.R header for the full 8-part analysis plan.
+  mutation:
+    mutation_tmb:
+      root: tables
+      name: mutation_tmb.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: Per-sample nonsynonymous TMB (mutations/Mb), joined with risk_group/risk_score.
+      upstream: [patient_strata_full]
+    mutation_tmb_test:
+      root: tables
+      name: mutation_tmb_test.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: TMB High-vs-Low Wilcoxon + Spearman vs continuous risk_score.
+      upstream: [mutation_tmb]
+    mutation_tmb_plot:
+      root: figures
+      name: validation/mutation_tmb_boxplot.pdf
+      format: pdf
+      producer: mutation_analysis
+      required: false
+    mutation_spectrum:
+      root: tables
+      name: mutation_spectrum.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: Per-sample SNV substitution class counts/fractions (6-class C>X/T>X, pyrimidine-normalized).
+    mutation_spectrum_plot:
+      root: figures
+      name: validation/mutation_spectrum.pdf
+      format: pdf
+      producer: mutation_analysis
+      required: false
+    mutation_recurrent_genes:
+      root: tables
+      name: mutation_recurrent_genes.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: Genes at or above validation.mutation.recurrent_prevalence_min, nonsynonymous mutation prevalence in the matched cohort.
+    mutation_oncoplot:
+      root: figures
+      name: validation/mutation_oncoplot.pdf
+      format: pdf
+      producer: mutation_analysis
+      required: false
+      description: maftools oncoplot, top recurrent genes, annotated by risk_group.
+      upstream: [mutation_recurrent_genes]
+    mutation_signature13:
+      root: tables
+      name: mutation_signature13.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: Mutation frequency of each of the 13 canonical signature genes + High-vs-Low Fisher's exact test.
+      upstream: [multivariate_coefficients_full]
+    mutation_differential:
+      root: tables
+      name: mutation_differential.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: High-vs-Low Fisher's exact test, all prevalence-filtered recurrent genes, BH-corrected.
+      upstream: [mutation_recurrent_genes]
+    mutation_riskscore_corr:
+      root: tables
+      name: mutation_riskscore_corr.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: Continuous risk_score, mutated-vs-wild-type Wilcoxon, same prevalence-filtered gene set as mutation_differential, BH-corrected.
+      upstream: [mutation_recurrent_genes]
+    mutation_immune_apm:
+      root: tables
+      name: mutation_immune_apm.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: >
+        HLA-A/B/C, B2M, TAP1/2, TAPBP, PSMB8/9, STAT1, IRF1, IFNG, JAK1/2
+        mutation status vs risk_group, risk_score, and apm_mhc1/apm_mhc2/
+        apm_ifn -- genes below validation.mutation.min_mutated_n are marked
+        underpowered and excluded from testing (not silently dropped).
+      upstream: [apm_scores]
+    mutation_metabolic_epigenetic:
+      root: tables
+      name: mutation_metabolic_epigenetic.tsv
+      format: tsv
+      producer: mutation_analysis
+      required: false
+      description: >
+        Curated hypoxia_genes/lactylation_genes members that also clear the
+        recurrent-prevalence filter (pre-defined intersection, not a post-
+        hoc/cherry-picked list) -- reuses mutation_differential/
+        mutation_riskscore_corr's already-computed results, subset to this group.
+      upstream: [mutation_differential, mutation_riskscore_corr, hypoxia_genes, lactylation_genes]
+    mutation_validation_report:
+      root: tables
+      name: mutation_validation_report.md
+      format: md
+      producer: mutation_analysis
+      required: false
+      description: Concise auto-generated summary of all 8 analysis sections' key findings.
+
+  # ===== reporting ===========================================================
+  reporting:
+    final_tables_bundle:
+      root: tables
+      name: final_tables_bundle.xlsx
+      format: xlsx
+      producer: compile_tables
+    figure_overview:
+      root: figures
+      name: publication/figure_overview.pdf
+      format: pdf
+      producer: publication_figures
+    final_report:
+      root: reports
+      name: final_report.html
+      format: html
+      producer: final_report
+    manifest_figure:
+      root: figures
+      name: manifest/{analysis}
+      format: pdf
+      producer: render_figure
+      required: false
+      description: Manifest-driven figure ({analysis}=figure id from config/figures.tsv, Step 5).
+
+  # ===== scRNA (GSE171894 validation, layered on top of A-F) =================
+  # See CLAUDE.md: "There is also a 07_scrna/ stage ... layered on top, not
+  # part of the A-F letter scheme." Unlike the reference (which runs all 8
+  # 07_scrna/ scripts standalone, outside Snakemake entirely), this replica
+  # wires it into the DAG properly -- reproducibility is a first-class goal
+  # here (see CLAUDE.md), and running heavy Seurat/CellChat pipelines by hand
+  # is exactly the ad hoc pattern already flagged as a reference limitation
+  # for mutation/CNV/methylation acquisition. modules.scrna stays false in
+  # project.yaml until GSE171894 raw data is manually fetched and placed at
+  # source_data.scrna_gse171894_dir -- these artifacts are resolvable now so
+  # the rules can be built/reviewed ahead of that, per this project's
+  # write-then-wire loop, but `make run` won't reach them until modules.scrna
+  # flips true (same precedent as mirna/methylation).
+  #
+  # Tier 1 only (QC/norm/clustering -> annotation -> per-cell scoring). Tier 2
+  # (CD8/NK + macrophage/TAM subclustering, per-cell APM/TLS) and Tier 3
+  # (CellChat, within-cell-type lactylation~hypoxia association) are queued
+  # for later loop iterations, not yet in this group.
+  scrna:
+    # --- 01: QC, normalization, clustering --------------------------------
+    scrna_seurat_qc:
+      root: models
+      name: scrna/seurat_qc.rds
+      format: rds
+      producer: scrna_qc_clustering
+      required: false
+      description: QC-filtered, doublet-removed, LogNormalize-d, PCA/UMAP-clustered Seurat object (GSE171894).
+    scrna_qc_summary:
+      root: tables
+      name: scrna/qc_summary.tsv
+      format: tsv
+      producer: scrna_qc_clustering
+      required: false
+    scrna_qc_violin_raw:
+      root: figures
+      name: scrna/qc_violin_raw.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+    scrna_qc_violin_filtered:
+      root: figures
+      name: scrna/qc_violin_filtered.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+    scrna_qc_scatter:
+      root: figures
+      name: scrna/qc_scatter.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+    scrna_hvg_plot:
+      root: figures
+      name: scrna/hvg_plot.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+    scrna_pca_elbow:
+      root: figures
+      name: scrna/pca_elbow.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+    scrna_umap_clusters:
+      root: figures
+      name: scrna/umap_clusters.pdf
+      format: pdf
+      producer: scrna_qc_clustering
+      required: false
+
+    # --- 02: cell-type annotation ------------------------------------------
+    scrna_seurat_annotated:
+      root: models
+      name: scrna/seurat_annotated.rds
+      format: rds
+      producer: scrna_celltype_annotation
+      required: false
+      upstream: [scrna_seurat_qc]
+      description: >
+        Adds SingleR (HPCA + BlueprintEncode) + canonical-marker consensus
+        cell_type labels across the 10 categories in params.yaml
+        scrna.annotation.categories (Malignant_Epithelial, CD8_T, CD4_T,
+        Treg, NK, B_cell, Macrophage_Monocyte, DC, CAF, Endothelial).
+    scrna_celltype_counts:
+      root: tables
+      name: scrna/cell_type_counts.tsv
+      format: tsv
+      producer: scrna_celltype_annotation
+      required: false
+    scrna_umap_celltypes:
+      root: figures
+      name: scrna/umap_cell_types.pdf
+      format: pdf
+      producer: scrna_celltype_annotation
+      required: false
+    scrna_markers_dotplot:
+      root: figures
+      name: scrna/markers_dotplot.pdf
+      format: pdf
+      producer: scrna_celltype_annotation
+      required: false
+    scrna_singler_score_heatmap:
+      root: figures
+      name: scrna/singler_score_heatmap.pdf
+      format: pdf
+      producer: scrna_celltype_annotation
+      required: false
+
+    # --- 03: per-cell scoring (signature / hypoxia / warburg / lactylation / checkpoint) ---
+    scrna_seurat_scored:
+      root: models
+      name: scrna/seurat_scored.rds
+      format: rds
+      producer: scrna_signature_scoring
+      required: false
+      upstream: [scrna_seurat_annotated, multivariate_coefficients_full, hypoxia_genes, lactylation_genes]
+    scrna_scores_percell:
+      root: tables
+      name: scrna/scores_percell.tsv
+      format: tsv
+      producer: scrna_signature_scoring
+      required: false
+      description: >
+        Per-cell table: cell_barcode, cell_type, seurat_clusters,
+        risk_score_13gene (weighted sum of multivariate_coefficients_full's
+        fixed coefficients, no refit), Hypoxia_UCell, Warburg_UCell,
+        Lactylation_UCell, plus the 9 checkpoint genes' log-normalized
+        expression.
+    scrna_scores_by_celltype:
+      root: tables
+      name: scrna/scores_by_celltype.tsv
+      format: tsv
+      producer: scrna_signature_scoring
+      required: false
+    scrna_risk_score_umap:
+      root: figures
+      name: scrna/risk_score_umap.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+    scrna_hypoxia_score_umap:
+      root: figures
+      name: scrna/hypoxia_score_umap.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+    scrna_warburg_score_umap:
+      root: figures
+      name: scrna/warburg_score_umap.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+    scrna_lactylation_score_umap:
+      root: figures
+      name: scrna/lactylation_score_umap.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+    scrna_checkpoint_dotplot:
+      root: figures
+      name: scrna/checkpoint_dotplot.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+    scrna_scores_by_celltype_violin:
+      root: figures
+      name: scrna/scores_by_celltype_violin.pdf
+      format: pdf
+      producer: scrna_signature_scoring
+      required: false
+
+    # --- Tier 2.1: CD8/NK/macrophage functional subclustering ---------------
+    # Added 2026-08-14. See params.yaml scrna.subclustering header for the
+    # full rationale (re-cluster in own HVG space; argmax-of-UCell-module-
+    # score subtype assignment, no external reference database for this).
+    scrna_subcluster_cd8:
+      root: models
+      name: scrna/subcluster_CD8_T.rds
+      format: rds
+      producer: scrna_subclustering
+      required: false
+      upstream: [scrna_seurat_scored]
+    scrna_subcluster_nk:
+      root: models
+      name: scrna/subcluster_NK.rds
+      format: rds
+      producer: scrna_subclustering
+      required: false
+      upstream: [scrna_seurat_scored]
+    scrna_subcluster_macrophage:
+      root: models
+      name: scrna/subcluster_Macrophage_Monocyte.rds
+      format: rds
+      producer: scrna_subclustering
+      required: false
+      upstream: [scrna_seurat_scored]
+    scrna_subtype_counts:
+      root: tables
+      name: scrna/subtype_counts.tsv
+      format: tsv
+      producer: scrna_subclustering
+      required: false
+      description: cell_type, subtype, n_cells (+ note column for any skipped population) across all 3 subclustered compartments.
+    scrna_subcluster_diag_cd8:
+      root: figures
+      name: scrna/subcluster_diagnostics_CD8_T.pdf
+      format: pdf
+      producer: scrna_subclustering
+      required: false
+    scrna_subcluster_diag_nk:
+      root: figures
+      name: scrna/subcluster_diagnostics_NK.pdf
+      format: pdf
+      producer: scrna_subclustering
+      required: false
+    scrna_subcluster_diag_macrophage:
+      root: figures
+      name: scrna/subcluster_diagnostics_Macrophage_Monocyte.pdf
+      format: pdf
+      producer: scrna_subclustering
+      required: false
+
+    # --- Tier 2.2: subtype-level metabolic/lactylation/checkpoint profiling -
+    # Added 2026-08-14, user-requested: crosses Tier 2.1's functional subtype
+    # labels (CD8 Naive/Effector/Exhausted, NK CD56bright/dim, Macrophage
+    # M1-like/M2-TAM) against Tier 1's per-cell scores (13-gene risk score,
+    # hypoxia/Warburg/lactylation UCell, checkpoint expression) to test
+    # whether the bulk-level hypoxia/Warburg/lactylation-vs-immune-depletion
+    # correlation has a concentrated cellular source (M2-TAM specifically)
+    # rather than being a diffuse tissue-average effect. See
+    # 05_subtype_metabolic_analysis.R header for the 3 specific hypotheses
+    # and the robustness-carry-through from 04_subclustering.R's diagnostics.
+    scrna_subtype_metabolic_scores:
+      root: tables
+      name: scrna/subtype_metabolic_scores.tsv
+      format: tsv
+      producer: scrna_subtype_metabolic_analysis
+      required: false
+      description: Per-subtype (compartment, subtype, robustness) mean risk_score_13gene, Hypoxia/Warburg/Lactylation UCell, and 8 checkpoint genes' expression.
+      upstream: [scrna_scores_percell, scrna_subcluster_cd8, scrna_subcluster_nk, scrna_subcluster_macrophage]
+    scrna_subtype_metabolic_tests:
+      root: tables
+      name: scrna/subtype_metabolic_tests.tsv
+      format: tsv
+      producer: scrna_subtype_metabolic_analysis
+      required: false
+      description: >
+        Wilcoxon tests for the 3 specific hypotheses (CD8 Exhausted vs
+        Naive/Effector; NK CD56dim vs CD56bright; Macrophage M2_TAM vs
+        M1_like), Hypoxia/Warburg/Lactylation UCell only, BH-corrected
+        within each compartment's own family.
+      upstream: [scrna_subtype_metabolic_scores]
+    scrna_subtype_metabolic_plot:
+      root: figures
+      name: scrna/subtype_metabolic_plot.pdf
+      format: pdf
+      producer: scrna_subtype_metabolic_analysis
+      required: false
+
+    # --- Tier 2.3: independent marker validation of the Exhausted_CD8 call --
+    # Added 2026-08-14, user-requested checkpoint before treating the CD8
+    # exhaustion result as the key scRNA finding. Uses an EXPANDED marker
+    # panel (18 genes across exhaustion/cytotoxicity/naive-memory) -- 10
+    # overlap with 04_subclustering.R's own subtype-defining panels
+    # (circular by construction), 8 are genuinely new (TOX, CXCL13, GNLY,
+    # GZMH, GZMA, LTB, IL7R, MAL) and reported separately as the real
+    # independent test. See 06_cd8_exhaustion_validation.R header.
+    scrna_cd8_validation_scores:
+      root: tables
+      name: scrna/cd8_exhaustion_validation_scores.tsv
+      format: tsv
+      producer: scrna_cd8_exhaustion_validation
+      required: false
+      description: Per-gene (18 genes, tagged overlap/new) and per-category (full-panel + new-only) mean expression/UCell score by CD8 subtype.
+      upstream: [scrna_subcluster_cd8]
+    scrna_cd8_validation_tests:
+      root: tables
+      name: scrna/cd8_exhaustion_validation_tests.tsv
+      format: tsv
+      producer: scrna_cd8_exhaustion_validation
+      required: false
+      description: Wilcoxon (Exhausted vs Naive, Exhausted vs Effector) on the 6 category scores (Exhaustion/Cytotoxicity/Naive_Memory x full/new-only), BH-corrected within family.
+      upstream: [scrna_cd8_validation_scores]
+    scrna_cd8_validation_dotplot:
+      root: figures
+      name: scrna/cd8_exhaustion_validation_dotplot.pdf
+      format: pdf
+      producer: scrna_cd8_exhaustion_validation
+      required: false
+
+    # --- Tier 2.4: checkpoint localization + 13-gene signature across CD8 --
+    # Added 2026-08-14, user-requested. Both parts reuse meta.data already
+    # present on scrna_subcluster_cd8 (risk_score_13gene and 6/7 checkpoint
+    # genes were computed in Tier 1 and survive subset() unmodified; only
+    # TOX is pulled fresh from the assay, since it wasn't in Tier 1's
+    # checkpoint panel). See 07_cd8_checkpoint_signature_analysis.R header.
+    scrna_cd8_checkpoint_signature_scores:
+      root: tables
+      name: scrna/cd8_checkpoint_signature_scores.tsv
+      format: tsv
+      producer: scrna_cd8_checkpoint_signature_analysis
+      required: false
+      description: Mean expression of 7 checkpoint/exhaustion genes (PDCD1, LAG3, TIGIT, HAVCR2, CTLA4, CD276, TOX) and mean risk_score_13gene, by CD8 subtype.
+      upstream: [scrna_subcluster_cd8]
+    scrna_cd8_checkpoint_signature_tests:
+      root: tables
+      name: scrna/cd8_checkpoint_signature_tests.tsv
+      format: tsv
+      producer: scrna_cd8_checkpoint_signature_analysis
+      required: false
+      description: Wilcoxon (Exhausted vs Naive, Exhausted vs Effector) for the 7 checkpoint genes (one BH family) and risk_score_13gene (separate BH family).
+      upstream: [scrna_cd8_checkpoint_signature_scores]
+    scrna_cd8_checkpoint_dotplot:
+      root: figures
+      name: scrna/cd8_checkpoint_dotplot.pdf
+      format: pdf
+      producer: scrna_cd8_checkpoint_signature_analysis
+      required: false
+    scrna_cd8_signature_boxplot:
+      root: figures
+      name: scrna/cd8_signature_boxplot.pdf
+      format: pdf
+      producer: scrna_cd8_checkpoint_signature_analysis
+      required: false
+
+    # --- Tier 3.1: CellChat cell-cell communication -------------------------
+    # Added 2026-08-14, user-requested. Uses subtype-resolved groups where
+    # Tier 2.1 subclustered them (Naive/Effector/Exhausted CD8, CD56bright/
+    # dim NK, M1-like/M2-TAM), falling back to the broader cell_type for
+    # everything else (Malignant_Epithelial, CD4_T, Treg, B_cell, CAF) --
+    # NOT the reference's lumped 11-type scheme, so CellChat can resolve
+    # whether specific functional subtypes (not just broad cell types) are
+    # the real signaling partners. CellChatDB restricted to Secreted
+    # Signaling + Cell-Cell Contact (NOT the reference's Secreted-Signaling-
+    # only choice) -- checkpoint ligand-receptor pairs (PD-L1/PD-1, CD80/86-
+    # CTLA4) are membrane-bound, filed under Cell-Cell Contact in
+    # CellChatDB, and checkpoint biology is this replica's central interest.
+    # See 08_cellchat_analysis.R header for the full rationale.
+    scrna_cellchat_obj:
+      root: models
+      name: scrna/cellchat_obj.rds
+      format: rds
+      producer: scrna_cellchat_analysis
+      required: false
+      upstream: [scrna_seurat_scored, scrna_subcluster_cd8, scrna_subcluster_nk, scrna_subcluster_macrophage]
+    scrna_cellchat_network_plot:
+      root: figures
+      name: scrna/cellchat_network.pdf
+      format: pdf
+      producer: scrna_cellchat_analysis
+      required: false
+    scrna_cellchat_myeloid_cd8_bubble:
+      root: figures
+      name: scrna/cellchat_myeloid_cd8_bubble.pdf
+      format: pdf
+      producer: scrna_cellchat_analysis
+      required: false
+      description: Bubble plot, M1_like/M2_TAM (sources) -> Naive/Effector/Exhausted_CD8 (targets), all significant L-R pairs.
+    scrna_cellchat_myeloid_cd8_table:
+      root: tables
+      name: scrna/cellchat_myeloid_cd8_interactions.tsv
+      format: tsv
+      producer: scrna_cellchat_analysis
+      required: false
+      description: Significant ligand-receptor interactions, M1_like/M2_TAM -> CD8 subtypes only, for quantitative reporting.
+    scrna_cellchat_signaling_role_plot:
+      root: figures
+      name: scrna/cellchat_signaling_role.pdf
+      format: pdf
+      producer: scrna_cellchat_analysis
+      required: false
+
+    # Added 2026-08-14, user-requested follow-up: subsetCommunication()'s
+    # significant-only table (scrna_cellchat_myeloid_cd8_table above) can
+    # only show "significant in Exhausted_CD8" -- it silently drops
+    # non-significant rows, so it can't distinguish that from "significant
+    # everywhere but numerically stronger toward Exhausted_CD8". This reads
+    # cellchat@net$prob/$pval directly (every source x target x LR-pair
+    # combination CellChat computed, not just the significance-filtered
+    # subset) for 5 specific checkpoint/exhaustion-relevant L-R pairs
+    # (params.yaml scrna.cellchat.key_interactions), per sender (M1_like,
+    # M2_TAM) x target (Naive/Effector/Exhausted_CD8) -- see
+    # 08b_cellchat_exhaustion_comparison.R.
+    scrna_cellchat_exhaustion_comparison:
+      root: tables
+      name: scrna/cellchat_exhaustion_comparison.tsv
+      format: tsv
+      producer: scrna_cellchat_exhaustion_comparison
+      required: false
+      upstream: [scrna_cellchat_obj]
+      description: >
+        Per (interaction_name, source) row with prob/pval/significant for
+        each of the 3 CD8 targets, plus fold-change of Exhausted_CD8's prob
+        vs. the next-highest significant target and a
+        significant-only-in-Exhausted / significantly-stronger-toward-
+        Exhausted / not-concentrated classification.
+    scrna_cellchat_exhaustion_comparison_plot:
+      root: figures
+      name: scrna/cellchat_exhaustion_comparison.pdf
+      format: pdf
+      producer: scrna_cellchat_exhaustion_comparison
+      required: false
+
+    # Added 2026-08-14, user-requested: tests whether Hypoxia_UCell/
+    # Warburg_UCell/Lactylation_UCell are COUPLED at single-cell resolution
+    # within a population (not just co-elevated between populations, which
+    # scrna_subtype_metabolic_tests already covers) -- reads
+    # scrna_scores_percell directly, no upstream recomputation. See
+    # 09_metabolic_correlation.R header for the full design incl. the
+    # cell-level-vs-patient-level independence caveat.
+    scrna_metabolic_correlations:
+      root: tables
+      name: scrna/metabolic_correlations.tsv
+      format: tsv
+      producer: scrna_metabolic_correlation
+      required: false
+      upstream: [scrna_scores_percell, scrna_subcluster_cd8, scrna_subcluster_nk, scrna_subcluster_macrophage]
+      description: >
+        Cell-level (exploratory/descriptive, NOT patient-level inference --
+        cells within a patient are not independent) Spearman correlations
+        of Lactylation_UCell vs Hypoxia_UCell, Lactylation_UCell vs
+        Warburg_UCell, and Hypoxia_UCell vs Warburg_UCell, per population
+        (subtype where available, else cell_type) plus an all-cells-pooled
+        descriptive reference row per pair. BH-adjusted within the
+        per-population family only (pooled rows excluded from that family).
+    scrna_metabolic_correlations_patient_aware:
+      root: tables
+      name: scrna/metabolic_correlations_patient_aware.tsv
+      format: tsv
+      producer: scrna_metabolic_correlation
+      required: false
+      description: >
+        Same 3 pairs, correlated across PER-PATIENT mean scores per
+        population (pseudobulk), reported separately from the cell-level
+        table per the independence caveat. GSE171894 has only 4 patients
+        total, so most/all rows are expected to report
+        "insufficient_patients" rather than a fabricated correlation --
+        params.yaml scrna.metabolic_correlation.min_patients_for_correlation.
+    scrna_metabolic_correlations_scatter:
+      root: figures
+      name: scrna/metabolic_correlations_scatter.pdf
+      format: pdf
+      producer: scrna_metabolic_correlation
+      required: false
+      description: Faceted scatterplots (priority populations x 3 pairs) with Spearman rho/padj/n annotated per panel.
+
+  # ===== metadata / provenance ===============================================
+  metadata:
+    run_metadata:
+      root: metadata
+      name: run_metadata.json
+      format: json
+      producer: record_run_metadata
+      description: Whole-run provenance (git commit, versions, config, seed, cohort).
+
+  # ===== legacy preprocessing (NOT the published workflow) ===================
+  # Artifacts of the modular preprocessing chain in scripts/legacy/preprocessing/.
+  # Kept resolvable for the future modular re-decomposition (validate bitwise
+  # against the canonical monolithic outputs before adopting). Not in the active
+  # DAG. See docs/artifact_registry.md.
+  legacy_preprocessing:
+    counts_geneid_clean:
+      root: processed
+      name: legacy/counts_geneid_clean.rds
+      format: rds
+      producer: clean_gene_ids
+      required: false
+    counts_matched:
+      root: processed
+      name: legacy/counts_matched.rds
+      format: rds
+      producer: match_samples
+      required: false
+    clinical_matched:
+      root: processed
+      name: legacy/clinical_matched.rds
+      format: rds
+      producer: match_samples
+      required: false
+    n_samples_matched:
+      root: processed
+      name: legacy/n_samples_matched.tsv
+      format: tsv
+      producer: match_samples
+      required: false
+    counts_filtered:
+      root: processed
+      name: legacy/counts_filtered.rds
+      format: rds
+      producer: filter_low_counts
+      required: false
+    normalized_counts:
+      root: processed
+      name: legacy/normalized_counts.rds
+      format: rds
+      producer: normalize_counts
+      required: false

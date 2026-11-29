@@ -1,0 +1,11 @@
+name: lactomap-snakemake
+channels: [conda-forge, bioconda]
+dependencies:
+  - python=3.11
+  - snakemake-minimal>=8.0
+  - snakemake-wrapper-utils
+  - mamba
+  - pyyaml
+  - pandas
+  - jsonschema
+  - pip

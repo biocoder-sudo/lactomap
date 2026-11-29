@@ -1,0 +1,14 @@
+name: r-wgcna
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - r-wgcna
+  - r-flashclust
+  - bioconductor-complexheatmap
+  - r-yaml
+  - r-dplyr
+  - r-ggplot2
+  - r-readr
+  - r-tibble
+  - r-jsonlite         # provenance sidecar (scripts/utils/provenance.R)
+  - r-digest           # provenance sidecar checksum

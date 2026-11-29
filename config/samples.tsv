@@ -1,0 +1,3 @@
+sample_id	cohort	source	condition	batch	notes
+TCGA-EX-AMPL-01	TCGA-CESC	TCGA	tumor		example placeholder — replace after Stage A download
+TCGA-EX-AMPL-02	TCGA-CESC	TCGA	normal		example placeholder — replace after Stage A download

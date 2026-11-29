@@ -1,0 +1,20 @@
+name: r-tcga
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - bioconductor-tcgabiolinks
+  - bioconductor-geoquery
+  - bioconductor-summarizedexperiment
+  - bioconductor-maftools
+  - r-yaml
+  - r-dplyr
+  - r-readr
+  - r-stringr
+  - r-data.table      # fast TSV assembly from 300+ files
+  - r-httr            # GDC REST API for UUID→barcode mapping
+  - r-jsonlite        # JSON serialization for GDC API requests
+  - bioconductor-limma  # High-vs-Low risk differential miRNA expression (multi_omics_validation, mirna branch); also methylation DMP analysis
+  - r-tibble            # rownames_to_column etc. (miRNA DE table assembly)
+  - r-tidyr             # pivot_wider (miRNA matrix assembly)
+  - r-ggplot2           # miRNA volcano plot
+  - bioconductor-illuminahumanmethylation450kanno.ilmn12.hg19  # HM450 CpG annotation (promoter regions/gene mapping) for methylation_analysis

@@ -1,0 +1,13 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+description: Sample/cohort manifest
+type: array
+items:
+  type: object
+  required: [sample_id, cohort, source, condition]
+  properties:
+    sample_id:  {type: string, description: Patient or sample identifier}
+    cohort:     {type: string, description: TCGA-CESC or GEO accession (GSE.....)}
+    source:     {type: string, enum: [TCGA, GEO]}
+    condition:  {type: string, enum: [tumor, normal, unknown]}
+    batch:      {type: [string, "null"], description: Sequencing batch / plate}
+    notes:      {type: [string, "null"]}

@@ -1,0 +1,31 @@
+name: r-deseq
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - bioconductor-deseq2
+  - bioconductor-edger
+  - bioconductor-limma
+  - bioconductor-sva
+  - bioconductor-summarizedexperiment
+  - bioconductor-org.hs.eg.db
+  - bioconductor-annotationdbi  # ENSEMBL -> HGNC symbol mapping (preprocess_tcga)
+  - r-yaml
+  - r-dplyr
+  - r-tidyr
+  - r-tibble
+  - r-readr
+  - r-ggplot2
+  - r-httr       # GDC REST API (file UUID -> TCGA barcode resolution)
+  - r-jsonlite   # GDC API request/response bodies + provenance sidecar JSON
+  - r-digest     # sha256 checksums for provenance sidecars (scripts/utils/provenance.R)
+  # Added 2026-08-13 for cgci_external_validation (14_cgci_external_validation.R):
+  # that script needs DESeq2 (vst on the raw CGCI counts, matching TCGA
+  # preprocessing) AND Cox/KM (apply multivariate_model_full, evaluate,
+  # plot) in the SAME script -- same combined DESeq2+survival dependency the
+  # reference's 23_cgci_external_validation.R has. r-survival/r-survminer are
+  # lightweight (no heavy bioconductor tree of their own), so extending this
+  # DESeq2-anchored env was preferred over bloating r-survival with DESeq2's
+  # much heavier dependency footprint, or adding a new single-script env.
+  - r-survival
+  - r-survminer
+  - r-scales     # percent-format axis labels (KM plot)

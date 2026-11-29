@@ -1,0 +1,168 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+description: LactoMap pipeline configuration
+type: object
+required: [project, paths, preprocessing, deg, wgcna, survival, validation, reporting]
+properties:
+  project:
+    type: object
+    required: [name, primary_cohort, seed]
+    properties:
+      name:               {type: string}
+      primary_cohort:     {type: string}
+      validation_cohorts: {type: array, items: {type: string}}
+      seed:               {type: integer}
+  paths:
+    type: object
+    additionalProperties: {type: string}
+  scrna:
+    type: object
+    properties:
+      qc:
+        type: object
+        properties:
+          min_cells:          {type: integer, minimum: 0}
+          min_features:       {type: integer, minimum: 0}
+          mad_multiplier:     {type: number, minimum: 0}
+          mt_pct_max:         {type: number, minimum: 0, maximum: 100}
+          doublet_detection:  {type: boolean}
+      normalization:
+        type: object
+        properties:
+          method:               {type: string}
+          scale_factor:         {type: integer, minimum: 1}
+          n_variable_features:  {type: integer, minimum: 1}
+      clustering:
+        type: object
+        properties:
+          npcs:        {type: integer, minimum: 1}
+          n_dims:      {type: integer, minimum: 1}
+          resolution:  {type: number, exclusiveMinimum: 0}
+      annotation:
+        type: object
+        properties:
+          references: {type: array, items: {type: string}}
+          categories: {type: array, items: {type: string}}
+      scoring:
+        type: object
+        properties:
+          method:               {type: string}
+          risk_score_formula:   {type: string}
+          warburg_genes:        {type: array, items: {type: string}}
+          checkpoint_genes:     {type: array, items: {type: string}}
+      subclustering:
+        type: object
+        properties:
+          cell_types: {type: array, items: {type: string}}
+          npcs:       {type: integer, minimum: 1}
+          n_dims:     {type: integer, minimum: 1}
+          resolution: {type: number, exclusiveMinimum: 0}
+          min_cells:  {type: integer, minimum: 0}
+      cellchat:
+        type: object
+        properties:
+          pval_cutoff:          {type: number, exclusiveMinimum: 0, maximum: 1}
+          stronger_fold_cutoff: {type: number, exclusiveMinimum: 0}
+          key_interactions:     {type: array, items: {type: string}}
+      metabolic_correlation:
+        type: object
+        properties:
+          priority_populations:        {type: array, items: {type: string}}
+          min_cells_per_group:         {type: integer, minimum: 1}
+          small_group_note_threshold:  {type: integer, minimum: 1}
+          min_cells_per_patient_group: {type: integer, minimum: 1}
+          min_patients_for_correlation: {type: integer, minimum: 3}
+          min_patients_meaningful:      {type: integer, minimum: 3}
+  preprocessing:
+    type: object
+    required: [min_count, normalization]
+    properties:
+      min_count:               {type: integer, minimum: 0}
+      min_samples_with_count:  {type: number, minimum: 0, maximum: 1}
+      min_followup_days:       {type: number, minimum: 0}
+      normalization:           {type: string, enum: [vst, rlog, tpm, logcpm]}
+      vst_blind:                {type: boolean}
+      outlier:
+        type: object
+        properties:
+          n_pca_genes: {type: integer, minimum: 1}
+          n_pca_pcs:   {type: integer, minimum: 1}
+          alpha:       {type: number, exclusiveMinimum: 0, maximum: 1}
+      batch_correction:
+        type: object
+        properties:
+          enabled: {type: boolean}
+          method:  {type: string, enum: [combat, limma_removebatch, sva]}
+          batch_variable: {type: [string, "null"]}
+  deg:
+    type: object
+    required: [method, padj_threshold, log2fc_threshold]
+    properties:
+      method:           {type: string, enum: [DESeq2, edgeR, limma_voom]}
+      contrast:         {type: array, minItems: 3, maxItems: 3, items: {type: string}}
+      padj_threshold:   {type: number, exclusiveMinimum: 0, maximum: 1}
+      log2fc_threshold: {type: number, minimum: 0}
+  wgcna:
+    type: object
+    properties:
+      soft_power:              {type: [integer, "null"]}
+      min_module_size:         {type: integer, minimum: 5}
+      merge_cut_height:        {type: number, minimum: 0, maximum: 1}
+      trait_cor_threshold:     {type: number, minimum: 0, maximum: 1}
+      trait_pvalue_threshold:  {type: number, exclusiveMinimum: 0, maximum: 1}
+  hub_genes:
+    type: object
+    properties:
+      module_membership_min: {type: number, minimum: 0, maximum: 1}
+      gene_significance_min: {type: number, minimum: 0, maximum: 1}
+  survival:
+    type: object
+    required: [endpoint, univariate_p_threshold]
+    properties:
+      time_unit:              {type: string, enum: [days, months, years]}
+      endpoint:               {type: string, enum: [OS, DSS, PFI, DFI]}
+      univariate_p_threshold: {type: number, exclusiveMinimum: 0, maximum: 1}
+      lasso:
+        type: object
+        properties:
+          nfolds:       {type: integer, minimum: 3}
+          type_measure: {type: string, enum: [deviance, mse, mae, C]}
+          lambda_rule:  {type: string, enum: [lambda.min, lambda.1se]}
+      cutoff_strategy: {type: string, enum: [median, maxstat, optimal]}
+      optimism_diagnostic:
+        type: object
+        properties:
+          n_repeats: {type: integer, minimum: 1}
+          k_folds:   {type: integer, minimum: 2}
+  validation:
+    type: object
+    properties:
+      time_roc_points:     {type: array, items: {type: number}}
+      calibration_times:   {type: array, items: {type: number}}
+      immune:
+        type: object
+        properties:
+          methods: {type: array, items: {type: string}}
+      enrichment:
+        type: object
+        properties:
+          databases:     {type: array, items: {type: string}}
+          pvalue_cutoff: {type: number}
+          qvalue_cutoff: {type: number}
+      partial_correlation:
+        type: object
+        properties:
+          attenuation_threshold: {type: number, minimum: 0, maximum: 1}
+      mutation:
+        type: object
+        properties:
+          nonsyn_classes:            {type: array, items: {type: string}}
+          exome_size_mb:             {type: number, exclusiveMinimum: 0}
+          recurrent_prevalence_min:  {type: number, minimum: 0, maximum: 1}
+          min_mutated_n:             {type: integer, minimum: 0}
+          immune_apm_genes:          {type: array, items: {type: string}}
+  reporting:
+    type: object
+    properties:
+      figure_dpi:    {type: integer, minimum: 72}
+      figure_format: {type: array, items: {type: string, enum: [pdf, png, svg, tiff]}}
+      table_format:  {type: array, items: {type: string, enum: [csv, tsv, xlsx]}}

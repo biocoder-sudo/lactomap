@@ -1,0 +1,271 @@
+# LactoMap pipeline parameters
+# All thresholds live here. Scripts read this file — never hardcode.
+
+project:
+  name: LactoMap
+  primary_cohort: TCGA-CESC
+  # Populated 2026-08-13: GSE44001 raw files manually fetched and verified
+  # (series matrix + GPL14951 platform annotation, 13/13 signature genes
+  # covered -- see config/project.yaml source_data.geo_gse44001_matrix).
+  validation_cohorts: [GSE44001]
+  seed: 42
+
+paths:
+  data_raw:       data/raw
+  data_processed: data/processed
+  data_external:  data/external
+  results:        results
+  figures:        results/figures
+  tables:         results/tables
+  models:         results/models
+  logs:           logs
+
+# Stage B — preprocessing (canonical monolithic implementation)
+preprocessing:
+  min_count: 10                 # low-count filter (per gene)
+  min_samples_with_count: 0.2   # fraction of samples that must exceed min_count
+  min_followup_days: 30         # drop patients with OS.time < this
+  normalization: vst            # one of: vst, rlog, logcpm
+  vst_blind: true               # unsupervised (blind) VST
+  outlier:
+    n_pca_genes: 5000           # top-N most-variable genes for PCA
+    n_pca_pcs: 10               # PCs used for Mahalanobis distance
+    alpha: 0.001                # chi-squared tail probability (outlier cutoff)
+  batch_correction:
+    enabled: false
+    method: combat              # combat | limma_removebatch | sva
+    batch_variable: null
+
+# Stage C — candidate discovery
+deg:
+  method: DESeq2                # DESeq2 | edgeR | limma_voom
+  contrast: [condition, tumor, normal]
+  padj_threshold: 0.05
+  log2fc_threshold: 1.0
+
+wgcna:
+  soft_power: null              # null → auto-pick via pickSoftThreshold
+  n_top_genes: 5000             # most-variable genes fed into WGCNA
+  min_module_size: 30
+  merge_cut_height: 0.25
+  trait_cor_threshold: 0.3
+  trait_pvalue_threshold: 0.05
+
+hub_genes:
+  module_membership_min: 0.8
+  gene_significance_min: 0.2
+
+# Stage D — prognostic modeling
+survival:
+  time_unit: days
+  endpoint: OS                  # OS | DSS | PFI | DFI
+  univariate_p_threshold: 0.05
+  lasso:
+    nfolds: 10
+    type_measure: deviance
+    lambda_rule: lambda.min      # lambda.min | lambda.1se — verified: actual run used lambda.min (19 genes)
+  cutoff_strategy: median       # median | maxstat | optimal
+  reduced_model_p_threshold: 0.05  # genes with p< this in the full model form the published reduced signature
+  optimism:
+    # Repeated k-fold optimism-corrected internal validation (08_optimism_cv.R).
+    # Switched legacy -> framework 2026-08-11: framework mode is what actually
+    # runs the reduced-vs-full head-to-head comparison (framework_reduced /
+    # framework_full rows) needed to decide between the two candidate
+    # signatures (07_reduced_model.R vs 07b_full_model_signature.R) instead of
+    # picking one a priori. Flip back to legacy to reproduce the reference's
+    # fixed 3-gene signature for context (external_reference below).
+    mode: framework               # legacy | framework
+    #   legacy    — reproduce the PUBLISHED analysis exactly (lambda.1se, no in-fold
+    #               reduced-model step). Preserves the reported optimism-corrected C.
+    #   framework — statistically-consistent: uses survival.lasso.lambda_rule and runs
+    #               the COMPLETE selection (incl. p<0.05 reduction) inside every fold.
+    n_repeats: 50
+    k_folds: 10
+    legacy_lambda_rule: lambda.1se   # the rule the published optimism run actually used
+    legacy_signature: [CSRP2, ALDOC, JUN]   # published fixed-signature (for the coefficient-optimism arm)
+    rsf:
+      # framework_rsf arm (2026-08-12): a random survival forest, competing
+      # against framework_full/framework_reduced under the SAME nested-CV
+      # honesty (no leakage) -- added to test whether non-linear/interaction
+      # structure beats the linear LASSO+Cox selection at this cohort's scale
+      # (n=252), not to replace it. Trained on the SAME per-fold univariate-
+      # screened gene set LASSO receives (not the raw biology_pool, and not
+      # RSF's own unfiltered-variable-handling capability) -- keeps the
+      # comparison controlled ("given identical candidate genes, does the
+      # non-linear ensemble outperform the linear selection") rather than
+      # conflating "RSF helps" with "skipping univariate pre-filtering helps".
+      enabled: true
+      ntree: 500        # trees per forest; lower than randomForestSRC's default
+                         # 1000 to keep 500-fold runtime reasonable -- raise if
+                         # C-index looks unstable across repeats
+      nodesize: 15       # min terminal node size; larger = more regularized,
+                         # appropriate given n per training fold is small (~225)
+    external_reference:          # published external C-indices, shown alongside for context (CESC-specific)
+      CGCI: 0.545
+      GSE44001: 0.585
+  optimism_diagnostic:
+    # Added 2026-08-14, user-requested: a SEPARATE, lighter 10x10 (100-fold)
+    # nested-CV diagnostic on the framework_full arm only (09_optimism_cv_
+    # 10x10_full.R) -- explicitly NOT a replacement for the canonical
+    # optimism.n_repeats=50 (500-fold) run above, which stays untouched and
+    # remains the documented basis for choosing framework_full over
+    # framework_reduced/framework_rsf (see CLAUDE.md). This block exists so
+    # the diagnostic's own repeats/folds are config-driven too, not hardcoded,
+    # without perturbing the canonical settings.
+    n_repeats: 10
+    k_folds: 10
+
+# Stage E — validation
+validation:
+  km_plot_pvalue: log_rank
+  time_roc_points: [1, 3, 5]    # years
+  calibration_times: [1, 3, 5]
+  external_validation:
+    # CGCI-HTMCP-CC has short follow-up (~2.4yr max OS per its own clinical
+    # data) -- 1/3/5yr time_roc_points above would mostly be NA beyond year 2,
+    # so this cohort gets its own shorter horizon set (matches LactoMap_rerun's
+    # 23_cgci_external_validation.R ROC_YR = c(1, 2)).
+    roc_years: [1, 2]
+  immune:
+    methods: [CIBERSORT, ssGSEA, ESTIMATE]
+    cibersort_perm: 0   # permutations for CIBERSORT p-values (0 = skip, fast; 100 = literature-standard but slow for 252 samples). Only used if CIBERSORT.R/LM22.txt are present -- see 05_immune_infiltration.R header.
+  enrichment:
+    databases: [GO_BP, KEGG, Hallmark]
+    pvalue_cutoff: 0.05
+    qvalue_cutoff: 0.2
+  partial_correlation:
+    # Threshold for the "Attenuated but still significant" vs "Retained"
+    # classification in 16_lactylation_partial_correlation.R: if a partial
+    # rho drops by >= this fraction of the zero-order rho's magnitude (and
+    # remains significant), it's classified attenuated rather than retained.
+    # 0.30 is a commonly used rule-of-thumb magnitude for "meaningful
+    # confounding influence" in covariate-adjustment reporting -- not a
+    # statistical test in itself, just a reporting-clarity cutoff.
+    attenuation_threshold: 0.30
+  mirna:
+    min_rpm: 1                 # miRNA kept if RPM > min_rpm in >= min_samples_with_rpm samples
+    min_samples_with_rpm: 10
+    padj_cutoff: 0.05           # relaxed threshold (no |log2FC| requirement), matches LactoMap_rerun
+    top_n_correlate: 20          # top DE miRNAs (by p-value) to Spearman-correlate against risk_score
+  cnv:
+    amp_threshold: 3     # copy_number > this = "amplified" for burden calc (matches LactoMap_rerun)
+    del_threshold: 1.5   # copy_number < this = "deleted" for burden calc
+    neutral_cn: 2         # diploid baseline; copy_number != this counts toward "altered" burden
+    min_group_n: 3         # min samples per risk group before a Wilcoxon test is attempted
+  methylation:
+    # Thresholds carried over from LactoMap_rerun's 13_methylation_analysis.R
+    # verbatim (promoter-CpG restriction, hyper/hypo cutoffs, IQR filter, DMP
+    # calling rule) -- no reason found to change them, unlike the signature
+    # genes themselves (13-gene lasso_signature, not the reference's CSRP2/
+    # ALDOC/JUN toy signature).
+    promoter_contexts: [TSS200, TSS1500, "5'UTR", 1stExon]  # UCSC_RefGene_Group values kept as promoter-proximal
+    hyper_threshold: 0.6    # beta > this = hypermethylated CpG (per-sample global stats)
+    hypo_threshold: 0.2     # beta < this = hypomethylated CpG (per-sample global stats)
+    iqr_cutoff: 0.05        # drop near-flat CpGs (IQR across samples) before limma DMP analysis
+    dmp_padj_cutoff: 0.05   # BH-adjusted significance for a differentially methylated CpG
+    dmp_delta_beta_cutoff: 0.1  # minimum |High - Low| mean beta difference to call a DMP
+  mutation:
+    # Stage E MAF validation, added 2026-08-14, user-requested. The canonical
+    # 13-gene risk model (multivariate_coefficients_full/patient_strata_full)
+    # is read-only input here -- this script never refits/redefines it.
+    nonsyn_classes: [Missense_Mutation, Nonsense_Mutation, Nonstop_Mutation,
+                      Frame_Shift_Del, Frame_Shift_Ins, In_Frame_Del, In_Frame_Ins,
+                      Splice_Site, Translation_Start_Site]  # maftools' own default nonSyn set -- standard TCGA convention
+    exome_size_mb: 38          # WXS capture-size approximation for mutations/Mb TMB (standard TCGA-paper convention; not this cohort's exact per-case kit size, which GDC doesn't expose)
+    recurrent_prevalence_min: 0.05   # min fraction of the matched (MAF x patient_strata_full) cohort mutated, to test/report a gene at all -- shared by the recurrent-driver table, differential-mutation test, and risk-score test (sections 3/5/6)
+    min_mutated_n: 3                  # absolute floor -- a gene must ALSO have >=3 mutated samples before any statistical test runs on it, protecting the low-n edge of the prevalence fraction
+    immune_apm_genes: [HLA-A, HLA-B, HLA-C, B2M, TAP1, TAP2, TAPBP, PSMB8, PSMB9, STAT1, IRF1, IFNG, JAK1, JAK2]
+    # ^ identical union to apm_scores' apm_mhc1 + apm_ifn panels (13_apm_analysis.R) -- same genes tested here at the genomic (mutation) level instead of transcriptomic
+
+# Stage F — reporting
+reporting:
+  figure_dpi: 600
+  figure_format: [pdf, png]
+  table_format: [csv, tsv]
+
+# scRNA (GSE171894 validation, layered on top of A-F -- see CLAUDE.md)
+scrna:
+  qc:
+    min_cells: 3          # gene must appear in >= this many cells (CreateSeuratObject)
+    min_features: 200     # cell must express >= this many genes (CreateSeuratObject)
+    mad_multiplier: 3     # adaptive nFeature_RNA bounds: median +/- mad_multiplier*MAD
+    mt_pct_max: 20         # drop cells with percent.mt >= this
+    doublet_detection: true  # scDblFinder; drop predicted doublets
+  normalization:
+    method: LogNormalize
+    scale_factor: 10000
+    n_variable_features: 2000
+  clustering:
+    npcs: 50
+    n_dims: 20             # PCs fed to FindNeighbors/RunUMAP (elbow-plot informed default)
+    resolution: 0.5
+  annotation:
+    # Two SingleR references (broad + immune-focused), reconciled with the
+    # canonical TME marker panel below into the 10 categories this replica
+    # actually reports (reference's GSE171894 script only went to 11 lumped
+    # types with no CAF/Treg split -- both matter here: CAF is this study's
+    # actual mechanistic interest, and Treg is what the checkpoint/TLS work
+    # downstream needs resolved separately from CD4).
+    references: [HumanPrimaryCellAtlasData, BlueprintEncodeData]
+    categories: [Malignant_Epithelial, CD8_T, CD4_T, Treg, NK, B_cell,
+                 Macrophage_Monocyte, DC, CAF, Endothelial]
+  scoring:
+    method: UCell   # rank-based, robust to per-sample/per-batch normalization differences
+    # 13-gene prognostic signature: same coefficients as
+    # results/tables/multivariate_coefficients_full.tsv (the canonical full
+    # model per Stage D's 2026-08-11 decision), NOT the reference GSE171894
+    # script's stale 3-gene CSRP2/ALDOC/JUN toy signature -- see
+    # scripts/07_scrna/03_signature_scoring.R header for the full rationale.
+    risk_score_formula: weighted_sum_fixed_coef   # score = sum(coef_g * log-norm expr_g), no refit -- same convention as cgci/GSE44001 external validation
+    warburg_genes: [ALDOC, LDHA, SLC16A3, SLC2A1, PKM, ENO1, HIF1A, LDHB, SLC16A1]  # identical 9-gene panel to results/tables/warburg_scores.tsv
+    checkpoint_genes: [CD276, CD274, PDCD1, LAG3, TIGIT, HAVCR2, CTLA4, IDO1, VSIR]  # user-specified subset of the bulk 13-gene checkpoint_expression.tsv panel
+  subclustering:
+    # Tier 2.1, added 2026-08-14: re-clusters 3 functionally heterogeneous
+    # compartments in their OWN HVG/PCA space -- global (whole-object) HVGs
+    # are dominated by inter-cell-type variation, so functional substructure
+    # within an already-homogeneous compartment (exhausted vs effector CD8,
+    # M1 vs M2-like TAM) only becomes visible after re-selecting HVGs on just
+    # that subset. Subtype labels: cluster-level argmax of UCell module
+    # scores against canonical marker panels -- no SingleR/celldex-style
+    # reference database exists for functional states like "exhausted CD8"
+    # the way it does for broad cell types, so this uses the same marker-
+    # score-consensus approach already validated for the Treg refinement in
+    # 02_celltype_annotation.R, generalized to a full argmax rather than a
+    # single binary check. See 04_subclustering.R header for the marker
+    # panels themselves.
+    cell_types: [CD8_T, NK, Macrophage_Monocyte]
+    npcs: 20
+    n_dims: 15
+    resolution: 0.4
+  cellchat:
+    pval_cutoff: 0.05   # CellChat's own default significance threshold (matches subsetCommunication()'s thresh= default) -- reused here for the exhaustion-comparison table's sig_* columns, kept config-driven rather than hardcoded in the script
+    # Fold-change cutoff for the exhaustion-comparison script's classification
+    # label: "Significantly stronger toward Exhausted" requires Exhausted's
+    # prob to be >= this many times the next-highest SIGNIFICANT target's
+    # prob (not just numerically larger) -- 2x is a common, conservative
+    # differential-strength convention, not a CellChat-provided default (no
+    # such default exists for this comparison, since CellChat itself doesn't
+    # do cross-target strength comparisons -- this is this replica's own
+    # analysis, see scripts/07_scrna/08b_cellchat_exhaustion_comparison.R).
+    stronger_fold_cutoff: 2
+    key_interactions: [LGALS9_HAVCR2, CD86_CTLA4, CXCL16_CXCR6, ICAM1_ITGAL, TNF_TNFRSF1B]
+  metabolic_correlation:
+    # User-requested (2026-08-14): within-cell-type Spearman correlation of
+    # Hypoxia_UCell/Warburg_UCell/Lactylation_UCell -- tests whether these
+    # programs are COUPLED at single-cell resolution within a population,
+    # not just co-elevated between populations (05_subtype_metabolic_
+    # analysis.R already tested the latter). See
+    # 09_metabolic_correlation.R header for the full design.
+    priority_populations: [Exhausted_CD8, Naive_CD8, Effector_CD8, M1_like, M2_TAM, Malignant_Epithelial, CAF]
+    min_cells_per_group: 10        # below this, Spearman is not computed at all (too few points to be non-degenerate)
+    small_group_note_threshold: 50 # below this, computed but flagged "small group -- interpret cautiously" (matches 08_cellchat_analysis.R's own convention)
+    # Patient-aware (pseudobulk) arm: this cohort has only 4 patients total
+    # (GSE171894), so most/all populations will fall below
+    # min_patients_for_correlation and correctly report "insufficient
+    # patients" rather than a fabricated correlation -- kept config-driven
+    # (not hardcoded) so a future scRNA cohort with more patients reuses the
+    # same logic meaningfully.
+    min_cells_per_patient_group: 5   # a patient needs >= this many cells in a population before their per-patient mean score counts toward that population's patient-aware correlation
+    min_patients_for_correlation: 4  # hard technical floor to even attempt cor.test (Spearman needs >=3; 4 is the practical minimum for a two-sided p-value to mean anything at all)
+    min_patients_meaningful: 6       # below this (even if computed), the note column flags the result as underpowered / point-estimate-only, not inferential
+    min_cells: 50   # skip subclustering for a population below this floor (none of the 3 current populations are anywhere near it)

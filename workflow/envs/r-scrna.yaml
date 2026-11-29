@@ -1,0 +1,96 @@
+name: r-scrna
+# Tier 1/2 (QC/norm/clustering -> annotation -> per-cell scoring ->
+# subclustering/validation) plus Tier 3 (CellChat + its exhaustion-
+# comparison follow-up, within-cell-type metabolic-program correlation).
+# BayesPrism deconvolution was considered for Tier 3 and DROPPED (user
+# decision, 2026-08-14, not deferred) -- see stage_scrna.smk's header for
+# the rationale. No BayesPrism dependency belongs in this env.
+#
+# CellChat itself is NOT listed in dependencies: below -- it's GitHub-only
+# (github.com/jinworks/CellChat), not on conda/bioconda (confirmed same way
+# the earlier Seurat naming mistake was: direct `conda search`). Installed
+# automatically by r-scrna.post-deploy.sh (same pattern as r-enrichment's
+# `estimate` package -- see that script for the precedent/backstory), which
+# Snakemake runs inside this env right after every (re)build. That hook is
+# deliberately BEST-EFFORT (never fails the env build) because this env is
+# shared by every Tier 1/2 rule too -- a transient GitHub outage during a
+# rebuild must not break QC/annotation/scoring, which don't need CellChat at
+# all. Unlike `estimate` (soft-optional, falls back to a placeholder),
+# CellChat has no meaningful degraded output -- 08_cellchat_analysis.R
+# itself checks requireNamespace("CellChat") and stops with a clear message
+# if the post-deploy install didn't succeed, rather than silently no-op-ing.
+#
+# r-remotes/r-nmf/r-circlize/r-ggalluvial/r-igraph added below as explicit
+# conda deps -- these are CellChat's own hard dependencies and are cleanly
+# available on conda-forge/bioconda, so installing them here (compiled,
+# tested builds) avoids the post-deploy step trying to compile them from
+# source, which is slower and more failure-prone.
+#
+# r-remotes, NOT r-devtools: first attempt (2026-08-14) used
+# devtools::install_github() and failed with 'The package "remotes" is
+# required' -- devtools::install_github() is just a thin wrapper around
+# remotes::install_github() and doesn't pull remotes in as a hard conda
+# dependency on its own. Calling remotes::install_github() directly in the
+# post-deploy script avoids the extra layer entirely (devtools itself is
+# deprecated in favor of remotes/pak for this exact use anyway).
+#
+# SECOND round added 2026-08-14 after the post-deploy hook still left
+# CellChat missing despite remotes+nmf+circlize+ggalluvial+igraph being
+# present and GitHub being reachable (verified with `curl -sI
+# https://github.com/jinworks/CellChat` -> 200, so not a network outage):
+# CellChat's DESCRIPTION pulls in a much longer dependency chain than those
+# four (BiocNeighbors, sparseMatrixStats, sna/network/ggnetwork, svglite,
+# ggpubr, cowplot, RSpectra, Rtsne, irlba, presto) that remotes::
+# install_github() has to resolve AND COMPILE FROM SOURCE inside the
+# post-deploy hook's 300s per-attempt timeout -- almost certainly why all 3
+# attempts silently failed (best-effort hook exits 0 either way, so the env
+# build itself never surfaced the real error). Every one of these is
+# confirmed available as a prebuilt conda-forge/bioconda package (`mamba
+# search`, 2026-08-14) including presto itself (bioconda has r-presto, so
+# CellChat's `Remotes: immunogenomics/presto` never needs to compile from
+# GitHub either) -- installing them here as binaries removes essentially the
+# entire compile-from-source surface from the post-deploy step, which then
+# only needs to build CellChat's own (much smaller) C++ codebase.
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - r-remotes      # for remotes::install_github("jinworks/CellChat") in the post-deploy hook
+  - r-nmf          # CellChat hard dependency
+  - r-circlize     # CellChat hard dependency (chord/circle network plots)
+  - r-ggalluvial   # CellChat hard dependency (river/alluvial plots)
+  - r-igraph       # CellChat hard dependency (network graph structures)
+  - bioconductor-biocneighbors      # CellChat hard dependency (nearest-neighbor search)
+  - bioconductor-sparsematrixstats  # CellChat hard dependency
+  - r-sna           # CellChat hard dependency (network plotting)
+  - r-network        # CellChat hard dependency (network plotting)
+  - r-ggnetwork      # CellChat hard dependency (network plotting)
+  - r-svglite        # CellChat hard dependency (vector figure export)
+  - r-ggpubr         # CellChat hard dependency (plot composition)
+  - r-cowplot        # CellChat hard dependency (plot composition)
+  - r-rspectra       # CellChat hard dependency (sparse SVD)
+  - r-rtsne          # CellChat hard dependency
+  - r-irlba          # CellChat hard dependency (fast SVD)
+  - r-presto         # CellChat's own GitHub-only dep (immunogenomics/presto) -- prebuilt on bioconda, avoids a second from-source GitHub compile inside install_github()
+  # Seurat is CRAN, not Bioconductor -- correct conda name is r-seurat, NOT
+  # bioconductor-seurat (which doesn't exist; confirmed via `conda search`
+  # 2026-08-14 after the first real env build failed with
+  # PackagesNotFoundError). Every OTHER bioconductor-* entry below was
+  # verified to be a real package, so this was an isolated naming mistake,
+  # not a systemic one.
+  - r-seurat
+  - bioconductor-singlecellexperiment
+  - bioconductor-scdblfinder     # doublet detection (02_qc_normalization_clustering step)
+  - bioconductor-singler         # cell-type annotation
+  - bioconductor-celldex         # SingleR reference datasets (HPCA, BlueprintEncode)
+  - bioconductor-ucell           # per-cell gene-set scoring (signature/hypoxia/warburg/lactylation)
+  - bioconductor-complexheatmap  # SingleR score heatmap
+  - r-patchwork
+  - r-ggplot2
+  - r-dplyr
+  - r-tidyr
+  - r-readr
+  - r-tibble
+  - r-stringr
+  - r-matrix
+  - r-data.table
+  - r-yaml

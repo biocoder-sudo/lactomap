@@ -1,0 +1,13 @@
+name: r-base
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4
+  - r-yaml
+  - r-dplyr
+  - r-tidyr
+  - r-tibble
+  - r-readr
+  - r-stringr
+  - r-purrr
+  - r-ggplot2
+  - r-data.table

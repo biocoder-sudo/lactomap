@@ -61,7 +61,7 @@ No results or figures are distributed here. Every table, statistic, and figure i
 
 ## Citation
 
-If you use this code, please cite the manuscript above. Correspondence: tejveer@hrc.du.ac.in.
+If you use this code, please cite the manuscript above. Contact: rajatgupta0805@gmail.com
 
 ## License
 
